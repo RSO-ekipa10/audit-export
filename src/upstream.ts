@@ -32,6 +32,7 @@ export interface PageRequest {
 }
 
 export interface PageSource {
+  /** Rejects with one of the Upstream errors below, a broken-circuit error, or whatever aborted `signal`. */
   fetchPage(request: PageRequest, signal: AbortSignal): Promise<AuditPage>;
 }
 
