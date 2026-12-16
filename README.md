@@ -15,6 +15,22 @@ exporting at once; a long file takes seconds). It also runs **outside the cluste
 and it scales to zero when nobody exports (Flex Consumption bills execution time, with a monthly free grant). The
 language is the one of the services (TypeScript on Node.js 24).
 
+## The request
+
+`GET /api/audit-export` (the route is `audit-export`; the Functions host puts `api` in front).
+
+| Parameter | Meaning |
+|---|---|
+| `format` | `csv` (the default) or `jsonl` |
+| `type` | Event type; repeat it (`type=a&type=b`) or list several with commas (`type=a,b`), 20 types at most |
+| `from`, `to` | Earliest and latest `occurredAt`, each an ISO 8601 date and time with a zone |
+| `correlationId`, `actor`, `subject` | Exact match, 1 to 255 characters |
+
+Apart from `format`, these are the filters of `GET /v1/audit` of the audit service, held to the same limits. **Any
+other parameter is refused with `400`**, `limit` and `cursor` included: the function pages through the log on its own,
+and a typo must never become an export of the wrong rows. The answer names every field at fault and is an RFC 9457
+problem (`application/problem+json`, type `urn:chance:problem:<code>`).
+
 ## App settings
 
 | Setting | Default | Meaning |
