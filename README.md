@@ -15,6 +15,20 @@ exporting at once; a long file takes seconds). It also runs **outside the cluste
 and it scales to zero when nobody exports (Flex Consumption bills execution time, with a monthly free grant). The
 language is the one of the services (TypeScript on Node.js 24).
 
+## How it works
+
+```
+web UI (browser)  --GET /api/audit-export?...   Authorization: Bearer <the admin's token>-->   function
+function          --GET /v1/audit?...&limit=100&cursor=...   same token, X-Correlation-Id-->   gateway --> audit
+```
+
+- The function **never sees a database**. It reads the audit service page by page through the gateway's public address
+  (app setting `AUDIT_API_BASE_URL`), with the caller's own token. Tenant isolation and the `tenant-admin` check
+  therefore stay where they are, in the audit service and the gateway; the function decides nothing about access.
+- What it may send and what comes back is fixed by `contracts/audit.openapi.yaml`, a copy of the audit service's
+  `contracts/openapi.yaml` (that file is the truth; the copy has to follow it). In the unit tests a fake audit service
+  holds every request of the function and every answer of its own against the copy.
+
 ## The request
 
 `GET /api/audit-export` (the route is `audit-export`; the Functions host puts `api` in front).
