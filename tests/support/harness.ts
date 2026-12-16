@@ -5,7 +5,7 @@ import type { UpstreamOptions } from "../../src/upstream.js";
 import { FakeAudit, makeEntries, makeToken } from "./fake-audit.js";
 import type { Entry } from "./fake-audit.js";
 
-/** The settings of a test: a gateway that does not exist and small limits. */
+/** The settings of a test: a gateway that does not exist, and numbers so small that retries and timeouts take milliseconds. */
 export const testConfig = (overrides: Partial<Config> = {}): Config => ({
   auditApiBaseUrl: "http://gateway.test",
   maxRows: 1000,
@@ -24,7 +24,15 @@ export const testConfig = (overrides: Partial<Config> = {}): Config => ({
 
 export const upstreamOptions = (config: Config, fetchFn: typeof fetch): UpstreamOptions => ({
   baseUrl: config.auditApiBaseUrl,
+  pageTimeoutMs: config.pageTimeoutMs,
+  retries: config.retries,
+  retryBaseMs: config.retryBaseMs,
+  retryMaxMs: config.retryMaxMs,
+  breakerThreshold: config.breakerThreshold,
+  breakerResetMs: config.breakerResetMs,
   fetchFn,
+  // No jitter, so a test knows every wait exactly.
+  random: () => 0,
 });
 
 export const TOKEN = makeToken();

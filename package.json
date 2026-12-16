@@ -13,6 +13,9 @@
     "test": "vitest run",
     "build": "tsc -p tsconfig.build.json"
   },
+  "dependencies": {
+    "cockatiel": "4.0.0"
+  },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "24.19.2",

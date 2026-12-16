@@ -45,6 +45,24 @@ other parameter is refused with `400`**, `limit` and `cursor` included: the func
 and a typo must never become an export of the wrong rows. The answer names every field at fault and is an RFC 9457
 problem (`application/problem+json`, type `urn:chance:problem:<code>`).
 
+## Resilience on the call to the audit service
+
+The same pattern as in the services, built with cockatiel:
+
+- A **timeout per page** (`UPSTREAM_PAGE_TIMEOUT_MS`).
+- A **retry with exponential backoff** (`UPSTREAM_RETRIES`, from `UPSTREAM_RETRY_BASE_MS` up to
+  `UPSTREAM_RETRY_MAX_MS`, plus up to 25 % jitter), only where a repeat can help: a network error, a page timeout and
+  `502`, `503`, `504` (a GET is safe to repeat). A wrong token (`401`), a missing role (`403`), a missing resource
+  (`404`) and a bad filter (`400`) are asked once.
+- **`Retry-After` is respected**: the next try waits at least that long. A wait longer than `UPSTREAM_RETRY_MAX_MS` is
+  not waited for; the failure is reported, together with the `Retry-After`.
+- A **circuit breaker** shared by all exports of an instance: `UPSTREAM_BREAKER_THRESHOLD` outages in a row open it for
+  `UPSTREAM_BREAKER_RESET_MS`. Every try of a retried page counts. What the caller got wrong does not, and neither
+  does an export that ran into its own deadline: the audit service is not to blame for it, and the breaker is shared
+  with the exports of other tenants.
+- A retry is not started when its longest possible wait could end after the export's deadline.
+- **Redirects are never followed**: they would carry the token to another address.
+
 ## App settings
 
 | Setting | Default | Meaning |
