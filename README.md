@@ -25,6 +25,9 @@ function          --GET /v1/audit?...&limit=100&cursor=...   same token, X-Corre
 - The function **never sees a database**. It reads the audit service page by page through the gateway's public address
   (app setting `AUDIT_API_BASE_URL`), with the caller's own token. Tenant isolation and the `tenant-admin` check
   therefore stay where they are, in the audit service and the gateway; the function decides nothing about access.
+- `authLevel` is `anonymous`: the bearer token **is** the authorization. A function key would be a second credential,
+  and one that a web page cannot keep secret. A request without a bearer token is answered `401` before anything else
+  happens; the token is forwarded and never logged.
 - What it may send and what comes back is fixed by `contracts/audit.openapi.yaml`, a copy of the audit service's
   `contracts/openapi.yaml` (that file is the truth; the copy has to follow it). In the unit tests a fake audit service
   holds every request of the function and every answer of its own against the copy.
@@ -108,8 +111,8 @@ The same pattern as in the services, built with cockatiel:
   with the exports of other tenants.
 - **Redirects are never followed**: they would carry the token to another address.
 - An **overall deadline** (`EXPORT_DEADLINE_MS`, default 180 s) ends an export that takes too long with `504`. It
-  stays below the 230 seconds after which the platform cuts any HTTP request. A retry is not started when its longest
-  possible wait could end after that deadline.
+  stays below the function timeout in `host.json` (225 s), which stays below the 230 seconds after which the platform
+  cuts any HTTP request. A retry is not started when its longest possible wait could end after that deadline.
 
 ## App settings
 
@@ -127,13 +130,85 @@ The same pattern as in the services, built with cockatiel:
 | `EXPORT_CSV_BOM` | `true` | UTF-8 byte order mark at the start of a CSV file |
 
 None of them is a secret: the caller's own token is the only credential, and the function never stores it.
+`local.settings.example.json` holds placeholders; the real `local.settings.json` is ignored by git. With a wrong or
+missing setting every request is answered `500 misconfigured`; the log names the setting, never a value.
+
+## CORS
+
+The web UI calls the function from the browser, so the function app has to allow the origin of the web UI: platform
+CORS, not code, with the exact origin and no wildcard. Locally that is `Host.CORS` in `local.settings.json`. The
+function itself sends `Access-Control-Expose-Headers`, so that a page can read `Content-Disposition`,
+`X-Correlation-Id`, `X-Export-Rows`, `X-Export-Truncated` and `Retry-After`; none of them is a header a browser
+shows to a page of another origin by default.
+
+**Known risk.** Microsoft's App Service documentation warns that platform CORS and CORS code of one's own do not work
+together: the platform's takes precedence and one's own has no effect. Whether the CORS layer of a function app passes
+the function's `Access-Control-Expose-Headers` through is not checked here; it can only be seen on a deployed app. If it
+is dropped, a browser cannot read `X-Export-Truncated`, `X-Export-Rows` or `Content-Disposition`. Two things follow:
+
+- A page that calls the function must never take an unreadable `X-Export-Truncated` for "not cut". It can still save
+  the file, but it has to say that it could not confirm whether the file is complete.
+- To get the headers through, the team decides between (a) checking on the deployed app that the platform layer keeps
+  the function's headers, and (b) leaving the platform's list of allowed origins empty and answering CORS in the
+  function (an `OPTIONS` route and a setting with the exact origins; not built). The local host
+  (`scripts/local-host.mjs`) sends the function's own headers and the CORS headers together, so a local run cannot
+  show this problem either way.
 
 ## Run it locally
+
+- **Unit tests, no host** (`npm test`): the audit service is a fake whose requests and answers are held against the
+  contract.
+- **The local host, no Azure Functions Core Tools**: `npm run local` builds and starts `scripts/local-host.mjs`, a small
+  Node HTTP server that gives `GET /api/audit-export` to the handler that `src/functions/auditExport.ts` registers
+  (`createHandler`), through the real `HttpRequest` and `InvocationContext` of `@azure/functions`. The settings are
+  environment variables: `AUDIT_API_BASE_URL` (for example `http://127.0.0.1:8080`), `LOCAL_HOST_PORT` (default 7071),
+  and `LOCAL_HOST_CORS=http://localhost:5173` to let the dev server of the web UI call it. It does **not** show what
+  only the real host does: the route table, the query map (a repeated parameter), platform CORS, the 230 s cut, scale.
+- **With Azure Functions Core Tools** (not installed on the machine this was built on, so not run): copy
+  `local.settings.example.json` to `local.settings.json`, set `AUDIT_API_BASE_URL`, then `npm start` (builds, then
+  `func start`); it listens on `http://localhost:7071/api/audit-export`.
+- **What was run through the local host**, with no audit service behind the configured address: `401` without a
+  token (nothing is sent upstream), `400` for `limit=5`, `502 upstream_unreachable` with a token after the retries, the
+  preflight of the allowed origin, `404` for another path and `405` for another method. An export end to end against a
+  running audit service has not been made yet.
 
 ```
 npm install
 npm run lint
 npm run typecheck
 npm test            # Vitest, coverage gate 80 %: npm test -- --coverage
-npm run build       # tsc to dist/
+npm run build       # tsc to dist/, where "main" of package.json points the host
+npm run local       # the local host on http://127.0.0.1:7071/api/audit-export
+```
+
+## The web UI
+
+The function is made for the audit page of the web UI (tenant admin): an Export control that asks for CSV or JSON
+Lines, sends the user's own token and the filters applied on the page, and saves the file. What the web UI needs for
+it:
+
+- the address of the function in its runtime configuration (`https://<app>.azurewebsites.net/api/audit-export`, no
+  query); without it there is nothing to call;
+- its origin allowed by the function app (CORS above), and the origin of the function in `connect-src` of its own
+  Content-Security-Policy;
+- on a failed export, the `code` of the problem and the `X-Correlation-Id` to show as a reference;
+- on `X-Export-Truncated: true`, a plain word to the user that the file was cut at the row cap.
+
+## Layout
+
+```
+src/functions/auditExport.ts   registration with the host (app.http, anonymous, route audit-export)
+src/handler.ts                 adapter: the host's request and context to the export; settings, one client per process
+src/export.ts                  the flow: token, query, paging, file, failures as problems
+src/query.ts                   validation of the caller's query (the filters of GET /v1/audit)
+src/upstream.ts                client of the audit service: timeout, retry, Retry-After, circuit breaker
+src/pager.ts                   follows the cursor, applies the row cap, refuses a cursor that comes back
+src/csv.ts, src/jsonl.ts       the two writers
+src/naming.ts                  file name, tenant alias from the token
+src/problems.ts, correlation.ts, config.ts
+scripts/local-host.mjs         local stand-in for the Functions host (no Core Tools needed)
+contracts/openapi.yaml         the contract of the endpoint
+contracts/audit.openapi.yaml   copy of the audit service's contract
+tests/                         Vitest, with a fake audit service held against the contract
+host.json, local.settings.example.json, .funcignore
 ```
