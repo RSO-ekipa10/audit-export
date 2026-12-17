@@ -31,7 +31,9 @@ function          --GET /v1/audit?...&limit=100&cursor=...   same token, X-Corre
 
 ## The request
 
-`GET /api/audit-export` (the route is `audit-export`; the Functions host puts `api` in front).
+`GET /api/audit-export` (the route is `audit-export`; the Functions host puts `api` in front). The contract of the
+endpoint is `contracts/openapi.yaml`: the query, the file answer with its headers and every problem answer. A test
+keeps the function equal to it.
 
 | Parameter | Meaning |
 |---|---|

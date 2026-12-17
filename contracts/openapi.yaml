@@ -1,0 +1,347 @@
+openapi: 3.1.0
+info:
+  title: Chance audit export
+  version: 0.1.0
+  description: |
+    One endpoint: the audit log of the caller's tenant as a file, CSV or JSON Lines. The function behind it keeps no
+    data. It reads the audit service (`GET /v1/audit`, see `audit.openapi.yaml` beside this file) page by page with the
+    caller's own token and answers with the whole file or with a problem, never with part of a file.
+
+    - The bearer token of the request is the only credential. It is forwarded to the audit service, which answers for
+      the tenant and for the role `tenant-admin`; nothing in the path, the query or a header names a tenant.
+    - Errors are RFC 9457 `application/problem+json`.
+    - Every answer carries `X-Correlation-Id`, `Cache-Control: no-store` and `Access-Control-Expose-Headers`, so a page
+      of another origin can read the headers named there.
+servers:
+  - url: http://localhost:7071
+    description: A local run
+security:
+  - bearerAuth: []
+
+paths:
+  /api/audit-export:
+    get:
+      operationId: exportAuditLog
+      summary: The audit log of the caller's tenant as one file
+      description: |
+        Tenant admin only. The file holds the entries newest first (`seq` descending) under every filter given, up to
+        the row cap of the function. A file that the cap cut says so in `X-Export-Truncated`, in `X-Export-Rows` and in
+        its name; nothing else ever ends a file early.
+
+        The query takes the parameters below and no other. Any other name is answered `400`, `limit` and `cursor`
+        included: the function pages through the log by itself.
+      parameters:
+        - name: format
+          in: query
+          required: false
+          description: The format of the file
+          schema:
+            type: string
+            enum: [csv, jsonl]
+            default: csv
+        - name: type
+          in: query
+          required: false
+          description: |
+            The exact event type, e.g. `si.chance.markets.MarketOpened.v1`. Several types match any of them: repeat the
+            parameter (`type=a&type=b`) or separate them with commas (`type=a,b`). 20 types at most, counted over all
+            values after trimming and without empty parts and repeats.
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 20
+            items:
+              type: string
+              minLength: 1
+              maxLength: 255
+        - name: from
+          in: query
+          required: false
+          description: Only entries that occurred at this time or later (`occurredAt`; ISO 8601 with a zone)
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: Only entries that occurred at this time or earlier (`occurredAt`; ISO 8601 with a zone)
+          schema:
+            type: string
+            format: date-time
+        - name: correlationId
+          in: query
+          required: false
+          description: Only the entries of one business operation
+          schema:
+            $ref: '#/components/schemas/FilterText'
+        - name: actor
+          in: query
+          required: false
+          description: Only the entries this user caused
+          schema:
+            $ref: '#/components/schemas/FilterText'
+        - name: subject
+          in: query
+          required: false
+          description: Only the entries about this id (a market, deposit, withdrawal, user or the tenant)
+          schema:
+            $ref: '#/components/schemas/FilterText'
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          description: |
+            An id to find this export by in the logs of the function and of the audit service. One that does not match
+            the pattern is not used; the function makes its own then.
+          schema:
+            $ref: '#/components/schemas/CorrelationId'
+      responses:
+        '200':
+          description: The file, complete or cut at the row cap
+          headers:
+            Content-Disposition:
+              description: '`attachment` with the file name `audit-<tenant alias>-<UTC date>[-truncated].<format>`'
+              required: true
+              schema:
+                type: string
+                pattern: '^attachment; filename="audit-[A-Za-z0-9._-]+-\d{4}-\d{2}-\d{2}(-truncated)?\.(csv|jsonl)"$'
+            X-Export-Rows:
+              description: The number of entries in the file
+              required: true
+              schema:
+                type: integer
+                minimum: 0
+            X-Export-Truncated:
+              description: True when the log holds more entries than the row cap let into the file
+              required: true
+              schema:
+                type: boolean
+            X-Content-Type-Options:
+              description: Always `nosniff`
+              required: true
+              schema:
+                type: string
+                enum: [nosniff]
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Access-Control-Expose-Headers:
+              $ref: '#/components/headers/ExposedHeaders'
+          content:
+            text/csv:
+              schema:
+                type: string
+                description: |
+                  RFC 4180 in UTF-8, with a byte order mark unless the function is set not to write one. A header row,
+                  then one record per entry with the columns `seq, eventId, eventType, source, subject, actor,
+                  occurredAt, recordedAt, correlationId, causationId, prevHash, hash, payload`; `payload` is JSON
+                  text. A cell that a spreadsheet would run as a formula starts with an apostrophe.
+            application/x-ndjson:
+              schema:
+                type: string
+                description: One entry per line, each an `AuditEntry` of the audit service with every field it sent
+        '400':
+          description: |
+            A parameter that is not allowed; `errors` names every field at fault (code `validation_failed`). Also the
+            audit service's own `400` for the filters, passed on with its code and fields.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Access-Control-Expose-Headers:
+              $ref: '#/components/headers/ExposedHeaders'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: No bearer token (the audit service is not asked then), or one the audit service did not accept
+          headers:
+            WWW-Authenticate:
+              description: The Bearer challenge; the audit service's own when it sent one
+              required: true
+              schema:
+                type: string
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Access-Control-Expose-Headers:
+              $ref: '#/components/headers/ExposedHeaders'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          $ref: '#/components/responses/PassedOn'
+        '404':
+          $ref: '#/components/responses/PassedOn'
+        '500':
+          description: Something unexpected broke (code `internal_error`); the answer says no more than that
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Access-Control-Expose-Headers:
+              $ref: '#/components/headers/ExposedHeaders'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '502':
+          description: |
+            The audit service could not be used and the retries did not help. The code says why: `upstream_unreachable`
+            (the network), `upstream_timeout` (a page took too long), `upstream_failed` (it answered `502` or `504`),
+            `upstream_unexpected_status` (a status the export cannot use) or `upstream_bad_response` (a redirect, a body
+            that is no audit page, a cursor that does not move on).
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Access-Control-Expose-Headers:
+              $ref: '#/components/headers/ExposedHeaders'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: |
+            Ask again later. The code says why: `upstream_unavailable` (the audit service answered `503`, for example
+            while the tenant has no log yet), `upstream_busy` (it answered `429`) or `upstream_circuit_open` (it failed
+            repeatedly, and the function leaves it alone for a while).
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Access-Control-Expose-Headers:
+              $ref: '#/components/headers/ExposedHeaders'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '504':
+          description: |
+            The export did not finish within its deadline (code `export_deadline_exceeded`). Narrow it with `from`,
+            `to` or `type`.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Access-Control-Expose-Headers:
+              $ref: '#/components/headers/ExposedHeaders'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        The caller's own access token, the one the audit service takes (`bearerAuth` in `audit.openapi.yaml`). The
+        function does not check it: it forwards it, never stores or logs it, and reads one claim of it, the
+        organization alias, to name the file after the audit service accepted the token.
+
+  headers:
+    CorrelationId:
+      description: The correlation id of the request, or the one the function made
+      required: true
+      schema:
+        $ref: '#/components/schemas/CorrelationId'
+    NoStore:
+      description: Always `no-store`; an audit log is not for a cache
+      required: true
+      schema:
+        type: string
+        enum: [no-store]
+    ExposedHeaders:
+      description: The headers a page of another origin may read from the answer
+      required: true
+      schema:
+        type: string
+        enum: ['Content-Disposition, X-Correlation-Id, X-Export-Rows, X-Export-Truncated, Retry-After']
+    RetryAfter:
+      description: Seconds to wait before asking again; set when the audit service named a wait or the circuit is open
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+
+  responses:
+    PassedOn:
+      description: |
+        The audit service's own answer, passed on with its status and code: `403` for a token without the role
+        `tenant-admin` or without a tenant, `404` when it found nothing at its address.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+        Access-Control-Expose-Headers:
+          $ref: '#/components/headers/ExposedHeaders'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    FilterText:
+      type: string
+      minLength: 1
+      maxLength: 255
+    CorrelationId:
+      type: string
+      pattern: '^[A-Za-z0-9._:-]{1,128}$'
+    Problem:
+      type: object
+      description: RFC 9457 problem details, in the shape the Chance services share
+      required: [type, title, status, detail, instance, code]
+      properties:
+        type:
+          type: string
+          description: The kind of problem; the code with hyphens, behind a fixed prefix
+          pattern: '^urn:chance:problem:[a-z0-9-]+$'
+          examples: ['urn:chance:problem:validation-failed']
+        title:
+          type: string
+          description: The name of the HTTP status
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+          description: The request's path
+          examples: [/api/audit-export]
+        code:
+          type: string
+          description: The problem as a code a program can act on
+          pattern: '^[a-z0-9_]{1,64}$'
+          examples: [validation_failed]
+        errors:
+          type: array
+          description: The fields a 400 refused
+          minItems: 1
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+              message:
+                type: string

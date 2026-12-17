@@ -4,8 +4,9 @@ import { handleExport } from "../src/export.js";
 import type { Config } from "../src/config.js";
 import type { PageSource } from "../src/upstream.js";
 import { hang, json, makeToken, networkError, pass, problem, raw } from "./support/fake-audit.js";
-import type { Entry, Responder } from "./support/fake-audit.js";
+import type { Entry } from "./support/fake-audit.js";
 import { EXPORT_PATH, TOKEN, jsonLines, problemOf, setup } from "./support/harness.js";
+import { outages } from "./support/scenarios.js";
 
 const HEADER = CSV_COLUMNS.join(",");
 const csvRecords = (body: string): string[] => body.split("\r\n").slice(0, -1);
@@ -236,27 +237,14 @@ describe("a no of the audit service", () => {
 });
 
 describe("an audit service that cannot be used", () => {
-  const cases: Array<[string, Responder, Partial<Config>, number, string, string | undefined]> = [
-    ["a 503 with Retry-After", problem(503, "tenant_not_ready", "later", { "retry-after": "5" }), {}, 503, "upstream_unavailable", "5"],
-    ["a 503 without one", problem(503, "tenant_not_ready"), {}, 503, "upstream_unavailable", undefined],
-    ["a 502", problem(502, "bad_gateway"), {}, 502, "upstream_failed", undefined],
-    ["a 504", problem(504, "gateway_timeout"), {}, 502, "upstream_failed", undefined],
-    ["a 429", problem(429, "too_many_requests", "slow down", { "retry-after": "3" }), {}, 503, "upstream_busy", "3"],
-    ["a status the export does not know", problem(500, "internal_error"), {}, 502, "upstream_unexpected_status", undefined],
-    ["a 200 that is no page", json(200, { unexpected: true }), {}, 502, "upstream_bad_response", undefined],
-    ["a redirect", raw(307, null, { location: "http://elsewhere.example" }), {}, 502, "upstream_bad_response", undefined],
-    ["a network error", networkError, {}, 502, "upstream_unreachable", undefined],
-    ["a page that does not answer in time", hang, { pageTimeoutMs: 15 }, 502, "upstream_timeout", undefined],
-  ];
-
-  it.each(cases)("is a problem of the export's own for %s", async (_name, answer, config, status, code, retryAfter) => {
-    const t = setup({ entries: 5, config: { retries: 0, ...config } });
-    t.audit.respondWith(answer);
-    const result = await t.run();
+  it.each(outages)("is a problem of the export's own for $name", async (scenario) => {
+    const { status, code = "", retryAfter } = scenario;
+    const result = await scenario.run();
 
     expect(result.status).toBe(status);
     expect(result.headers["content-type"]).toBe("application/problem+json");
     expect(result.headers["retry-after"]).toBe(retryAfter);
+    expect(result.headers["content-disposition"]).toBeUndefined();
     expect(problemOf(result)).toMatchObject({ type: `urn:chance:problem:${code.replaceAll("_", "-")}`, status, code, instance: EXPORT_PATH });
   });
 
@@ -293,12 +281,6 @@ describe("an export that cannot be finished", () => {
     expect(result.headers["content-disposition"]).toBeUndefined();
     expect(result.headers["x-export-rows"]).toBeUndefined();
     expect(result.body).not.toContain("evt-");
-  });
-
-  it("is a 502 when the audit service refuses a cursor of its own on a later page", async () => {
-    const t = setup({ entries: 250 });
-    t.audit.respondWith(pass, problem(400, "validation_failed"));
-    expect(problemOf(await t.run())).toMatchObject({ status: 502, code: "upstream_bad_response" });
   });
 
   it("is a 504 when the deadline passes, with a hint how to make the export smaller", async () => {

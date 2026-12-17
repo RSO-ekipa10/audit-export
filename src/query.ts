@@ -20,7 +20,8 @@ export interface ExportQuery {
 
 const TIME_FILTERS = ["from", "to"] as const;
 const TEXT_FILTERS = ["correlationId", "actor", "subject"] as const;
-const ACCEPTED: readonly string[] = ["format", "type", ...TIME_FILTERS, ...TEXT_FILTERS];
+/** Every name the query may hold; contracts/openapi.yaml lists the same ones. */
+export const EXPORT_PARAMETERS: readonly string[] = ["format", "type", ...TIME_FILTERS, ...TEXT_FILTERS];
 const PAGING: readonly string[] = ["limit", "cursor"];
 const MAX_TYPES = 20;
 const MAX_TEXT = 255;
@@ -45,7 +46,7 @@ export function parseExportQuery(query: URLSearchParams): ExportQuery {
   const refuse = (field: string, message: string): void => void errors.push({ field, message });
 
   for (const name of new Set(query.keys())) {
-    if (ACCEPTED.includes(name)) continue;
+    if (EXPORT_PARAMETERS.includes(name)) continue;
     refuse(name, PAGING.includes(name) ? "is not accepted: the export pages through the log by itself" : "is not a parameter of this export");
   }
 
