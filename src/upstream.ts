@@ -1,0 +1,230 @@
+import { ConsecutiveBreaker, DelegateBackoff, TimeoutStrategy, circuitBreaker, handleWhen, retry, timeout, wrap } from "cockatiel";
+import type { IRetryBackoffContext } from "cockatiel";
+import type { FieldError } from "./problems.js";
+import type { Filter } from "./query.js";
+
+// Client of the audit service behind the gateway's public address. A page is one GET /v1/audit with the caller's own
+// bearer token, so the tenant and the role are checked where they always are (audit and the gateway) and no database
+// is ever in reach of the function.
+//
+// Around every page, as in the services: a timeout, a retry with exponential backoff that respects Retry-After, and a
+// circuit breaker. GET is safe to repeat, but a repeat only helps after an outage (network, page timeout, 502, 503,
+// 504); a wrong token, a missing role or a bad filter gets the same answer every time and is asked once.
+
+/** An entry as audit sends it (AuditEntry in contracts/audit.openapi.yaml). Fields unknown here are kept. */
+export type AuditEntry = Record<string, unknown>;
+
+export interface AuditPage {
+  items: AuditEntry[];
+  nextCursor: string | null;
+}
+
+export interface PageRequest {
+  /** Validated filters, sent on unchanged. */
+  filters: readonly Filter[];
+  limit: number;
+  cursor: string | null;
+  /** The caller's Authorization header. Forwarded, never logged. */
+  authorization: string;
+  correlationId: string;
+  /** Epoch milliseconds at which the export ends. No wait is started that could still run then. */
+  deadlineAt?: number;
+}
+
+export interface PageSource {
+  /** Rejects with one of the Upstream errors below, a broken-circuit error, or whatever aborted `signal`. */
+  fetchPage(request: PageRequest, signal: AbortSignal): Promise<AuditPage>;
+}
+
+/** The parts of an upstream problem body that are passed on; the rest of the body is not trusted. */
+export interface UpstreamProblem {
+  code?: string;
+  detail?: string;
+  errors?: FieldError[];
+}
+
+abstract class UpstreamError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = new.target.name;
+  }
+}
+
+/** Audit answered, and asking again would get the same answer. */
+export class UpstreamRejected extends UpstreamError {
+  constructor(
+    readonly status: number,
+    readonly problem: UpstreamProblem,
+    readonly retryAfterMs?: number,
+    readonly wwwAuthenticate?: string,
+  ) {
+    super(`The audit service answered ${status}`);
+  }
+}
+
+/** Audit cannot be used right now: the network failed, a page took too long, or it answered 502, 503 or 504. */
+export class UpstreamTransient extends UpstreamError {
+  constructor(
+    readonly reason: "network" | "timeout" | "status",
+    readonly status?: number,
+    readonly retryAfterMs?: number,
+  ) {
+    super(`The audit service is not reachable (${status === undefined ? reason : `${reason} ${status}`})`);
+  }
+}
+
+/** A redirect, or a 200 whose body is not an audit page. */
+export class UpstreamBadResponse extends UpstreamError {}
+
+export interface UpstreamOptions {
+  /** The gateway's public address, with its path prefix if it has one and no trailing slash. */
+  baseUrl: string;
+  pageTimeoutMs: number;
+  /** Tries after the first one. */
+  retries: number;
+  /** First backoff wait; it doubles with every try. */
+  retryBaseMs: number;
+  /** Longest backoff wait before jitter, and the longest Retry-After that is waited for. */
+  retryMaxMs: number;
+  /** Outages in a row that open the breaker, and how long it then refuses calls. */
+  breakerThreshold: number;
+  breakerResetMs: number;
+  fetchFn?: typeof fetch;
+  random?: () => number;
+}
+
+/** Share of a backoff wait that is added at random, so retries of many exports do not arrive together. */
+const JITTER = 0.25;
+
+// Every form of an HTTP date starts with the name of the day. Date.parse alone would also read "1.5" or "-3" as a date.
+const HTTP_DATE = /^[A-Za-z]{3,9},? /;
+
+/** Retry-After in milliseconds; the header holds whole seconds or an HTTP date (RFC 9110, 10.2.3). */
+export function parseRetryAfter(header: string | null, nowMs: number): number | undefined {
+  const value = header?.trim() ?? "";
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const at = HTTP_DATE.test(value) ? Date.parse(value) : Number.NaN;
+  return Number.isNaN(at) ? undefined : Math.max(0, at - nowMs);
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+const PROBLEM_CODE = /^[a-z0-9_]{1,64}$/;
+const clipped = (value: unknown, length: number): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, length) : undefined);
+
+// The body of an error answer comes from the network: only a well-formed code, a clipped detail and clipped field
+// errors survive.
+function readProblem(text: string): UpstreamProblem {
+  const body = parseJson(text);
+  if (!isRecord(body)) return {};
+  const problem: UpstreamProblem = {};
+  if (typeof body["code"] === "string" && PROBLEM_CODE.test(body["code"])) problem.code = body["code"];
+  const detail = clipped(body["detail"], 500);
+  if (detail !== undefined) problem.detail = detail;
+  const errors: FieldError[] = [];
+  for (const item of Array.isArray(body["errors"]) ? body["errors"].slice(0, 20) : []) {
+    const field = isRecord(item) ? clipped(item["field"], 100) : undefined;
+    const message = isRecord(item) ? clipped(item["message"], 200) : undefined;
+    if (field !== undefined && message !== undefined) errors.push({ field, message });
+  }
+  if (errors.length > 0) problem.errors = errors;
+  return problem;
+}
+
+function readPage(text: string): AuditPage {
+  const body = parseJson(text);
+  if (body === undefined) throw new UpstreamBadResponse("The audit service sent a body that is not JSON");
+  const { items, nextCursor }: Record<string, unknown> = isRecord(body) ? body : {};
+  const cursorOk = nextCursor === null || (typeof nextCursor === "string" && nextCursor !== "");
+  if (!Array.isArray(items) || !items.every(isRecord) || !cursorOk) {
+    throw new UpstreamBadResponse("The audit service sent a page that does not match its contract");
+  }
+  return { items, nextCursor };
+}
+
+export class UpstreamClient implements PageSource {
+  private readonly fetchFn: typeof fetch;
+  private readonly random: () => number;
+  // One breaker for all exports of the process: an audit service that is down is noticed once, not once per caller.
+  private readonly breaker;
+  private readonly pageTimeout;
+
+  constructor(private readonly options: UpstreamOptions) {
+    this.fetchFn = options.fetchFn ?? fetch;
+    this.random = options.random ?? Math.random;
+    this.breaker = circuitBreaker(handleWhen((error) => error instanceof UpstreamTransient), {
+      halfOpenAfter: options.breakerResetMs,
+      breaker: new ConsecutiveBreaker(options.breakerThreshold),
+    });
+    // Cooperative: the timer only aborts the page's signal, and attempt() tells whose abort it was. The aggressive
+    // strategy rejects on any abort, the export's own deadline included, and the breaker would book that export as an
+    // outage of the audit service for every other tenant on the instance.
+    this.pageTimeout = timeout(options.pageTimeoutMs, TimeoutStrategy.Cooperative);
+  }
+
+  /** `signal` ends the whole export (its deadline, or the caller gone); each try gets its own timeout on top. */
+  async fetchPage(request: PageRequest, signal: AbortSignal): Promise<AuditPage> {
+    const retries = retry(handleWhen((error) => this.worthRetrying(error, request, signal)), {
+      maxAttempts: this.options.retries,
+      backoff: new DelegateBackoff<IRetryBackoffContext<unknown>>((context) => this.waitBefore(context)),
+    });
+    // The breaker sits inside the retry, so it counts every try: one export is enough to notice an outage.
+    return wrap(retries, this.breaker, this.pageTimeout).execute((page) => this.attempt(request, page.signal, signal), signal);
+  }
+
+  private worthRetrying(error: unknown, request: PageRequest, exportSignal: AbortSignal): boolean {
+    if (exportSignal.aborted || !(error instanceof UpstreamTransient)) return false;
+    // A longer Retry-After than the longest wait is not waited for; the failure goes back with it.
+    if ((error.retryAfterMs ?? 0) > this.options.retryMaxMs) return false;
+    // The backoff timer cannot be cancelled, so a wait that might outlast the export is never started.
+    return request.deadlineAt === undefined || Date.now() + this.options.retryMaxMs * (1 + JITTER) < request.deadlineAt;
+  }
+
+  /** Exponential backoff with jitter, and never shorter than the Retry-After of the failed try. */
+  private waitBefore(context: IRetryBackoffContext<unknown>): number {
+    const backoff = Math.min(this.options.retryMaxMs, this.options.retryBaseMs * 2 ** (context.attempt - 1));
+    const failure = "error" in context.result ? context.result.error : undefined;
+    const asked = failure instanceof UpstreamTransient ? (failure.retryAfterMs ?? 0) : 0;
+    return Math.max(backoff * (1 + JITTER * this.random()), asked);
+  }
+
+  private async attempt(request: PageRequest, signal: AbortSignal, exportSignal: AbortSignal): Promise<AuditPage> {
+    const url = new URL(`${this.options.baseUrl}/v1/audit`);
+    for (const [name, value] of request.filters) url.searchParams.append(name, value);
+    url.searchParams.set("limit", String(request.limit));
+    if (request.cursor !== null) url.searchParams.set("cursor", request.cursor);
+
+    let response: Response;
+    let text: string;
+    try {
+      response = await this.fetchFn(url, {
+        method: "GET",
+        headers: { accept: "application/json", authorization: request.authorization, "x-correlation-id": request.correlationId },
+        // Following a redirect would hand the caller's token to another address.
+        redirect: "manual",
+        signal,
+      });
+      text = await response.text();
+    } catch (error) {
+      // The export itself ended: nobody's failure, so it is passed on as it is, neither retried nor counted.
+      if (exportSignal.aborted) throw error;
+      // Otherwise only the page timeout can have aborted the request.
+      throw new UpstreamTransient(signal.aborted ? "timeout" : "network");
+    }
+
+    const { status, headers } = response;
+    if (status === 200) return readPage(text);
+    const retryAfterMs = parseRetryAfter(headers.get("retry-after"), Date.now());
+    if (status === 502 || status === 503 || status === 504) throw new UpstreamTransient("status", status, retryAfterMs);
+    if (status >= 300 && status < 400) throw new UpstreamBadResponse(`The audit service answered a redirect (${status})`);
+    throw new UpstreamRejected(status, readProblem(text), retryAfterMs, headers.get("www-authenticate") ?? undefined);
+  }
+}

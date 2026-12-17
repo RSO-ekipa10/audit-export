@@ -1,6 +1,7 @@
 import { defineConfig } from "vitest/config";
 
-// Unit tests: no network, no Docker, no Azure Functions host.
+// Unit tests: no network, no Docker, no Azure Functions host. The audit service is a fake that is held to
+// contracts/audit.openapi.yaml (tests/support/fake-audit.ts).
 export default defineConfig({
   test: {
     include: ["tests/**/*.test.ts"],

@@ -15,6 +15,102 @@ exporting at once; a long file takes seconds). It also runs **outside the cluste
 and it scales to zero when nobody exports (Flex Consumption bills execution time, with a monthly free grant). The
 language is the one of the services (TypeScript on Node.js 24).
 
+## How it works
+
+```
+web UI (browser)  --GET /api/audit-export?...   Authorization: Bearer <the admin's token>-->   function
+function          --GET /v1/audit?...&limit=100&cursor=...   same token, X-Correlation-Id-->   gateway --> audit
+```
+
+- The function **never sees a database**. It reads the audit service page by page through the gateway's public address
+  (app setting `AUDIT_API_BASE_URL`), with the caller's own token. Tenant isolation and the `tenant-admin` check
+  therefore stay where they are, in the audit service and the gateway; the function decides nothing about access.
+- What it may send and what comes back is fixed by `contracts/audit.openapi.yaml`, a copy of the audit service's
+  `contracts/openapi.yaml` (that file is the truth; the copy has to follow it). In the unit tests a fake audit service
+  holds every request of the function and every answer of its own against the copy.
+
+## The request
+
+`GET /api/audit-export` (the route is `audit-export`; the Functions host puts `api` in front). The contract of the
+endpoint is `contracts/openapi.yaml`: the query, the file answer with its headers and every problem answer. A test
+keeps the function equal to it.
+
+| Parameter | Meaning |
+|---|---|
+| `format` | `csv` (the default) or `jsonl` |
+| `type` | Event type; repeat it (`type=a&type=b`) or list several with commas (`type=a,b`), 20 types at most |
+| `from`, `to` | Earliest and latest `occurredAt`, each an ISO 8601 date and time with a zone |
+| `correlationId`, `actor`, `subject` | Exact match, 1 to 255 characters |
+
+Apart from `format`, these are the filters of `GET /v1/audit` of the audit service, held to the same limits. **Any
+other parameter is refused with `400`**, `limit` and `cursor` included: the function pages through the log on its own,
+and a typo must never become an export of the wrong rows. The answer names every field at fault and is an RFC 9457
+problem (`application/problem+json`, type `urn:chance:problem:<code>`).
+
+`X-Correlation-Id` is taken from the request when it is 1 to 128 safe characters (letters, digits, `.`, `_`, `:`, `-`);
+otherwise the function makes one. It goes to the audit service with every page and comes back on every answer.
+
+| Answer | When |
+|---|---|
+| `200` | The file. Headers: `Content-Type` (`text/csv` or `application/x-ndjson`, UTF-8), `Content-Disposition: attachment; filename="audit-<tenant alias>-<UTC date>.csv"`, `X-Export-Rows`, `X-Export-Truncated`, `Cache-Control: no-store` |
+| `400` | A parameter is wrong (`errors` lists all of them), or the audit service refused the filters |
+| `401` | No bearer token, or the audit service did not accept it (wrong or expired); `WWW-Authenticate` is set |
+| `403`, `404` | The audit service's own answer, passed on with its code: no `tenant-admin` role or no tenant; nothing at the address |
+| `500` | Something unexpected broke (`internal_error`); the answer says no more than that |
+| `502` | The audit service cannot be reached, does not answer in time, failed (`502`, `504`), answered something unexpected or a page that does not match its contract |
+| `503` | The audit service is not ready (`tenant_not_ready`) or busy, or the circuit breaker is open; `Retry-After` says when to come back, where that is known |
+| `504` | The export did not finish within its deadline (`export_deadline_exceeded`); narrow it with `from`, `to` or `type` |
+
+### A file never looks complete when it is not
+
+The function **buffers**: it reads the whole log, up to the cap, before it sends the first byte, so the status of the
+answer is known when it starts. A streamed answer would already have said `200` when page 40 fails, and a file that
+stops at a row boundary looks complete; a closing line that says "cut here" would be one more row that no CSV reader
+expects. Therefore:
+
+- A failure on any page, and the deadline, give a **problem**, never part of a file.
+- Only the **row cap** (`EXPORT_MAX_ROWS`, default 50 000) ends a file early. It then holds the newest rows, and the
+  caller is told three times: `X-Export-Truncated: true`, `X-Export-Rows`, and a file name that ends in `-truncated`
+  (`audit-acme-2026-03-11-truncated.csv`), so the warning stays with the file when it is saved and passed on. A log
+  that ends exactly at the cap is not truncated.
+- The price is memory: the file is held whole (50 000 rows are a few tens of MB, well inside the 512 MB and larger
+  instance sizes). That is what the cap is for.
+
+### Output
+
+- **CSV** (RFC 4180): a header row, then one record per entry; the columns are `seq, eventId, eventType, source,
+  subject, actor, occurredAt, recordedAt, correlationId, causationId, prevHash, hash, payload`; CRLF line ends; UTF-8,
+  by default with a byte order mark (`EXPORT_CSV_BOM`), so that spreadsheets read non-ASCII text correctly. `payload`
+  is JSON text in one column. A cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets an apostrophe
+  in front (formula injection).
+- **JSON Lines**: one entry per line with every field the audit service sent.
+- The order is the audit service's: newest first (`seq` descending). With the hash columns a reader can check the chain
+  of the exported rows (see `contracts/README.md` of the audit service).
+- The file is named `audit-<tenant alias>-<UTC date>.<format>`. The alias is the one organization in the token's
+  `organization` claim (`AUTH_TENANT_CLAIM`), read **after** the audit service accepted the token and only to name the
+  file; it is reduced to letters, digits, `.`, `_` and `-`. A token that does not name exactly one organization gives
+  `audit-tenant-...`.
+
+## Resilience on the call to the audit service
+
+The same pattern as in the services, built with cockatiel:
+
+- A **timeout per page** (`UPSTREAM_PAGE_TIMEOUT_MS`).
+- A **retry with exponential backoff** (`UPSTREAM_RETRIES`, from `UPSTREAM_RETRY_BASE_MS` up to
+  `UPSTREAM_RETRY_MAX_MS`, plus up to 25 % jitter), only where a repeat can help: a network error, a page timeout and
+  `502`, `503`, `504` (a GET is safe to repeat). A wrong token (`401`), a missing role (`403`), a missing resource
+  (`404`) and a bad filter (`400`) are asked once.
+- **`Retry-After` is respected**: the next try waits at least that long. A wait longer than `UPSTREAM_RETRY_MAX_MS` is
+  not waited for; the failure is reported, together with the `Retry-After`.
+- A **circuit breaker** shared by all exports of an instance: `UPSTREAM_BREAKER_THRESHOLD` outages in a row open it for
+  `UPSTREAM_BREAKER_RESET_MS`. Every try of a retried page counts. What the caller got wrong does not, and neither
+  does an export that ran into its own deadline: the audit service is not to blame for it, and the breaker is shared
+  with the exports of other tenants.
+- **Redirects are never followed**: they would carry the token to another address.
+- An **overall deadline** (`EXPORT_DEADLINE_MS`, default 180 s) ends an export that takes too long with `504`. It
+  stays below the 230 seconds after which the platform cuts any HTTP request. A retry is not started when its longest
+  possible wait could end after that deadline.
+
 ## App settings
 
 | Setting | Default | Meaning |

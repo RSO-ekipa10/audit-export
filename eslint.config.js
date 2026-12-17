@@ -20,7 +20,7 @@ export default defineConfig(
   {
     files: ["tests/**/*.ts"],
     rules: {
-      // Parsed JSON in tests is untyped on purpose.
+      // Parsed JSON bodies and the contract documents are untyped in tests on purpose.
       "@typescript-eslint/no-unsafe-assignment": "off",
       "@typescript-eslint/no-unsafe-member-access": "off",
       "@typescript-eslint/no-unsafe-argument": "off",
