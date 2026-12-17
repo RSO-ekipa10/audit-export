@@ -75,7 +75,10 @@ function passedOn({ status, problem, retryAfterMs, wwwAuthenticate }: UpstreamRe
   }
 }
 
-function outage({ reason, status, retryAfterMs }: UpstreamTransient): ExportProblem {
+function outage({ reason, status, retryAfterMs, organizationScoped }: UpstreamTransient): ExportProblem {
+  if (organizationScoped) {
+    return new ExportProblem(503, "upstream_unavailable", "The audit log of this tenant is not ready yet; try again shortly", [], retryAfter(retryAfterMs));
+  }
   if (reason === "network") return new ExportProblem(502, "upstream_unreachable", "The audit service could not be reached");
   if (reason === "timeout") return new ExportProblem(502, "upstream_timeout", "The audit service did not answer in time");
   if (status !== 503) return new ExportProblem(502, "upstream_failed", `The audit service failed (${status})`, [], retryAfter(retryAfterMs));

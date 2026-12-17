@@ -2,6 +2,7 @@ import { ConsecutiveBreaker, DelegateBackoff, TimeoutStrategy, circuitBreaker, h
 import type { IRetryBackoffContext } from "cockatiel";
 import type { Config } from "./config.js";
 import type { FieldError } from "./problems.js";
+import { isDateTime } from "./query.js";
 import type { Filter } from "./query.js";
 
 // Client of the audit service behind the gateway's public address. A page is one GET /v1/audit with the caller's own
@@ -10,9 +11,10 @@ import type { Filter } from "./query.js";
 //
 // Around every page, as in the services: a timeout, a retry with exponential backoff that respects Retry-After, and a
 // circuit breaker. GET is safe to repeat, but a repeat only helps after an outage (network, page timeout, 502, 503,
-// 504); a wrong token, a missing role or a bad filter gets the same answer every time and is asked once.
+// 504); a wrong token, a missing role or a bad filter gets the same answer every time and is asked once, and so is a
+// 503 about the caller's organization alone.
 
-/** An entry as audit sends it (AuditEntry in contracts/audit.openapi.yaml). Fields unknown here are kept. */
+/** An entry as audit sends it (AuditEntry in contracts/audit.openapi.yaml), required fields checked, unknown ones kept. */
 export type AuditEntry = Record<string, unknown>;
 
 export interface AuditPage {
@@ -63,16 +65,35 @@ export class UpstreamRejected extends UpstreamError {
   }
 }
 
+// 503 codes of GET /v1/audit about one organization, not about the service: `tenant_not_ready` (the organization's
+// log does not exist yet). `identity_provider_unavailable` is no such code: while the keys cannot be fetched, no
+// organization's token can be checked.
+const ORGANIZATION_SCOPED = new Set(["tenant_not_ready"]);
+
 /** Audit cannot be used right now: the network failed, a page took too long, or it answered 502, 503 or 504. */
 export class UpstreamTransient extends UpstreamError {
   constructor(
     readonly reason: "network" | "timeout" | "status",
     readonly status?: number,
     readonly retryAfterMs?: number,
+    /** The problem code of the answer, when it had a well-formed one. */
+    readonly code?: string,
   ) {
     super(`The audit service is not reachable (${status === undefined ? reason : `${reason} ${status}`})`);
   }
+
+  /** A 503 about the caller's organization alone: the service itself answers, so it is no outage. */
+  get organizationScoped(): boolean {
+    return this.status === 503 && this.code !== undefined && ORGANIZATION_SCOPED.has(this.code);
+  }
 }
+
+/**
+ * What says the audit service itself is down or too slow. The breaker is shared by every organization's exports, so it
+ * counts nothing else; and a wait for one organization's log would hold the instance for seconds, so the caller gets the
+ * Retry-After instead of a retry.
+ */
+const isOutage = (error: unknown): error is UpstreamTransient => error instanceof UpstreamTransient && !error.organizationScoped;
 
 /** A redirect, or a 200 whose body is not an audit page. */
 export class UpstreamBadResponse extends UpstreamError {}
@@ -151,6 +172,34 @@ function readProblem(text: string): UpstreamProblem {
   return problem;
 }
 
+const HASH = /^[0-9a-f]{64}$/;
+const isText = (value: unknown): boolean => typeof value === "string";
+const isTextOrNull = (value: unknown): boolean => value === null || typeof value === "string";
+const isTime = (value: unknown): boolean => typeof value === "string" && isDateTime(value);
+const isHash = (value: unknown): boolean => typeof value === "string" && HASH.test(value);
+
+// The required fields of AuditEntry and what each holds. Without this a broken entry would become a row of empty
+// cells in a file answered 200. `payload` is any JSON value, null included, but it has to be there.
+const ENTRY_FIELDS: ReadonlyArray<readonly [string, (value: unknown) => boolean]> = [
+  ["seq", (value) => Number.isSafeInteger(value) && (value as number) >= 1],
+  ["eventId", isText],
+  ["eventType", isText],
+  ["source", isText],
+  ["subject", isText],
+  ["actor", isTextOrNull],
+  ["occurredAt", isTime],
+  ["recordedAt", isTime],
+  ["correlationId", isTextOrNull],
+  ["causationId", isTextOrNull],
+  ["payload", () => true],
+  ["prevHash", isHash],
+  ["hash", isHash],
+];
+
+/** The first required field the entry lacks or holds in a wrong form; undefined for a sound entry. */
+const faultOf = (entry: Record<string, unknown>): string | undefined =>
+  ENTRY_FIELDS.find(([field, holds]) => !Object.hasOwn(entry, field) || !holds(entry[field]))?.[0];
+
 function readPage(text: string): AuditPage {
   const body = parseJson(text);
   if (body === undefined) throw new UpstreamBadResponse("The audit service sent a body that is not JSON");
@@ -158,6 +207,10 @@ function readPage(text: string): AuditPage {
   const cursorOk = nextCursor === null || (typeof nextCursor === "string" && nextCursor !== "");
   if (!Array.isArray(items) || !items.every(isRecord) || !cursorOk) {
     throw new UpstreamBadResponse("The audit service sent a page that does not match its contract");
+  }
+  for (const entry of items) {
+    const fault = faultOf(entry);
+    if (fault !== undefined) throw new UpstreamBadResponse(`The audit service sent an entry without a valid ${fault}`);
   }
   return { items, nextCursor };
 }
@@ -172,7 +225,7 @@ export class UpstreamClient implements PageSource {
   constructor(private readonly options: UpstreamOptions) {
     this.fetchFn = options.fetchFn ?? fetch;
     this.random = options.random ?? Math.random;
-    this.breaker = circuitBreaker(handleWhen((error) => error instanceof UpstreamTransient), {
+    this.breaker = circuitBreaker(handleWhen(isOutage), {
       halfOpenAfter: options.breakerResetMs,
       breaker: new ConsecutiveBreaker(options.breakerThreshold),
     });
@@ -193,7 +246,7 @@ export class UpstreamClient implements PageSource {
   }
 
   private worthRetrying(error: unknown, request: PageRequest, exportSignal: AbortSignal): boolean {
-    if (exportSignal.aborted || !(error instanceof UpstreamTransient)) return false;
+    if (exportSignal.aborted || !isOutage(error)) return false;
     // A longer Retry-After than the longest wait is not waited for; the failure goes back with it.
     if ((error.retryAfterMs ?? 0) > this.options.retryMaxMs) return false;
     // The backoff timer cannot be cancelled, so a wait that might outlast the export is never started.
@@ -235,7 +288,7 @@ export class UpstreamClient implements PageSource {
     const { status, headers } = response;
     if (status === 200) return readPage(text);
     const retryAfterMs = parseRetryAfter(headers.get("retry-after"), Date.now());
-    if (status === 502 || status === 503 || status === 504) throw new UpstreamTransient("status", status, retryAfterMs);
+    if (status === 502 || status === 503 || status === 504) throw new UpstreamTransient("status", status, retryAfterMs, readProblem(text).code);
     if (status >= 300 && status < 400) throw new UpstreamBadResponse(`The audit service answered a redirect (${status})`);
     throw new UpstreamRejected(status, readProblem(text), retryAfterMs, headers.get("www-authenticate") ?? undefined);
   }

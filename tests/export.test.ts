@@ -255,6 +255,22 @@ describe("an audit service that cannot be used", () => {
     expect(t.audit.calls).toHaveLength(2);
   });
 
+  it("is not blamed for a tenant whose log is not there yet: that export gets a 503 at once, the others go on", async () => {
+    const t = setup({ entries: 5, config: { retries: 2, retryMaxMs: 10_000, breakerThreshold: 2 } });
+    const notReady = problem(503, "tenant_not_ready", "The tenant is not ready yet, try again shortly", { "retry-after": "5" });
+    t.audit.respondWith(notReady, notReady);
+
+    for (let run = 0; run < 2; run += 1) {
+      const result = await t.run();
+      expect(result.status).toBe(503);
+      expect(result.headers["retry-after"]).toBe("5");
+      expect(problemOf(result)).toMatchObject({ code: "upstream_unavailable", detail: "The audit log of this tenant is not ready yet; try again shortly" });
+    }
+
+    expect((await t.run()).status).toBe(200);
+    expect(t.audit.calls).toHaveLength(3);
+  });
+
   it("is left alone while the circuit is open: a 503 with Retry-After, and no request", async () => {
     const t = setup({ entries: 5, config: { retries: 0, breakerThreshold: 2, breakerResetMs: 29_500 } });
     t.audit.respondWith(problem(502, "bad_gateway"), problem(502, "bad_gateway"));

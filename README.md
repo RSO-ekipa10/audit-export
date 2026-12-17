@@ -61,7 +61,7 @@ otherwise the function makes one. It goes to the audit service with every page a
 | `403`, `404` | The audit service's own answer, passed on with its code: no `tenant-admin` role or no tenant; nothing at the address |
 | `500` | Something unexpected broke (`internal_error`); the answer says no more than that |
 | `502` | The audit service cannot be reached, does not answer in time, failed (`502`, `504`), answered something unexpected or a page that does not match its contract |
-| `503` | The audit service is not ready (`tenant_not_ready`) or busy, or the circuit breaker is open; `Retry-After` says when to come back, where that is known |
+| `503` | The audit service is not available or not yet ready for the tenant (`upstream_unavailable`), busy (`upstream_busy`), or the circuit breaker is open (`upstream_circuit_open`); `Retry-After` says when to come back, where that is known |
 | `504` | The export did not finish within its deadline (`export_deadline_exceeded`); narrow it with `from`, `to` or `type` |
 
 ### A file never looks complete when it is not
@@ -72,6 +72,10 @@ stops at a row boundary looks complete; a closing line that says "cut here" woul
 expects. Therefore:
 
 - A failure on any page, and the deadline, give a **problem**, never part of a file.
+- So does a page that breaks the audit service's contract. Every entry is checked for the fields `AuditEntry` requires
+  and their types (`seq` a whole number from 1, the times date-times, the hashes 64 hex digits, `actor`,
+  `correlationId` and `causationId` text or null, `payload` present); one broken entry ends the export with
+  `502 upstream_bad_response` instead of becoming a row of empty cells.
 - Only the **row cap** (`EXPORT_MAX_ROWS`, default 50 000) ends a file early. It then holds the newest rows, and the
   caller is told three times: `X-Export-Truncated: true`, `X-Export-Rows`, and a file name that ends in `-truncated`
   (`audit-acme-2026-03-11-truncated.csv`), so the warning stays with the file when it is saved and passed on. A log
@@ -103,12 +107,16 @@ The same pattern as in the services, built with cockatiel:
   `UPSTREAM_RETRY_MAX_MS`, plus up to 25 % jitter), only where a repeat can help: a network error, a page timeout and
   `502`, `503`, `504` (a GET is safe to repeat). A wrong token (`401`), a missing role (`403`), a missing resource
   (`404`) and a bad filter (`400`) are asked once.
+- **A `503` about the caller's tenant alone** is asked once as well: `tenant_not_ready`, while the tenant's log does
+  not exist yet (its creation event has not reached the audit service). The export answers it at once with
+  `503 upstream_unavailable` and the audit service's `Retry-After`, instead of holding the instance through the wait.
 - **`Retry-After` is respected**: the next try waits at least that long. A wait longer than `UPSTREAM_RETRY_MAX_MS` is
   not waited for; the failure is reported, together with the `Retry-After`.
 - A **circuit breaker** shared by all exports of an instance: `UPSTREAM_BREAKER_THRESHOLD` outages in a row open it for
-  `UPSTREAM_BREAKER_RESET_MS`. Every try of a retried page counts. What the caller got wrong does not, and neither
-  does an export that ran into its own deadline: the audit service is not to blame for it, and the breaker is shared
-  with the exports of other tenants.
+  `UPSTREAM_BREAKER_RESET_MS`. Every try of a retried page counts. What the caller got wrong does not, nor does a `503`
+  about one tenant, nor an export that ran into its own deadline: the audit service is not to blame for them, and the
+  breaker is shared with the exports of other tenants. A `503` of the service itself (`identity_provider_unavailable`,
+  or the gateway's own without a problem body) is an outage and counts.
 - **Redirects are never followed**: they would carry the token to another address.
 - An **overall deadline** (`EXPORT_DEADLINE_MS`, default 180 s) ends an export that takes too long with `504`. It
   stays below the function timeout in `host.json` (225 s), which stays below the 230 seconds after which the platform
@@ -177,7 +185,7 @@ is dropped, a browser cannot read `X-Export-Truncated`, `X-Export-Rows` or `Cont
 - **What was measured**: only a local run that shows the script works, not what Azure can carry. 5 s with 2
   connections against the local host, behind it a stand-in for the audit service that answers one page of two entries:
   10 196 requests, all `200`, p50 below 1 ms, p99 4 ms.
-- **The demo, once deployed**: start with a low ceiling (`--maximum-instance-count 2`) and the default concurrency,
+- **The load test, once deployed**: start with a low ceiling (`--maximum-instance-count 2`) and the default concurrency,
   run the load with a large tenant, and watch the duration, the failures, the instance count and the `503`s of the
   circuit breaker in Application Insights. Then raise the ceiling or the instance memory, or lower the HTTP
   concurrency, with `az functionapp scale config set` (parked below), and run the same load again.
@@ -229,13 +237,13 @@ src/functions/auditExport.ts   registration with the host (app.http, anonymous, 
 src/handler.ts                 adapter: the host's request and context to the export; settings, one client per process
 src/export.ts                  the flow: token, query, paging, file, failures as problems
 src/query.ts                   validation of the caller's query (the filters of GET /v1/audit)
-src/upstream.ts                client of the audit service: timeout, retry, Retry-After, circuit breaker
+src/upstream.ts                client of the audit service: timeout, retry, Retry-After, circuit breaker, page checks
 src/pager.ts                   follows the cursor, applies the row cap, refuses a cursor that comes back
 src/csv.ts, src/jsonl.ts       the two writers
 src/naming.ts                  file name, tenant alias from the token
 src/problems.ts, correlation.ts, config.ts
 scripts/local-host.mjs         local stand-in for the Functions host (no Core Tools needed)
-scripts/load.mjs               autocannon load for the capacity demo (this machine only, unless allowed)
+scripts/load.mjs               autocannon load for the capacity test (this machine only, unless allowed)
 contracts/openapi.yaml         the contract of the endpoint
 contracts/audit.openapi.yaml   copy of the audit service's contract
 tests/                         Vitest, with a fake audit service held against the contract
@@ -283,13 +291,17 @@ az functionapp scale config set --resource-group <RESOURCE_GROUP> --name <APP_NA
 az functionapp scale config set --resource-group <RESOURCE_GROUP> --name <APP_NAME> --trigger-type http --trigger-settings perInstanceConcurrency=8
 
 # 6. Costs money, not run, waits for the team's decision.
-#    Deploy, route A (Core Tools; builds from the project folder and honours .funcignore):
-npm ci && npm run build
+#    Deploy, route A (Core Tools): it packs the project folder as it is on disk, node_modules included, minus what
+#    .funcignore names. So build, keep the production dependencies only, and publish; --list-included-files first
+#    shows the package instead of publishing it (it still looks the app up on Azure).
+npm ci && npm run build && npm prune --omit=dev
+func azure functionapp publish <APP_NAME> --list-included-files
 func azure functionapp publish <APP_NAME>
 #    Deploy, route B (a zip package, no Core Tools): build, keep the production dependencies only, zip, upload.
 npm ci && npm run build && npm prune --omit=dev
 zip -r audit-export.zip dist host.json package.json node_modules
 az functionapp deployment source config-zip --resource-group <RESOURCE_GROUP> --name <APP_NAME> --src audit-export.zip
+#    Both routes leave node_modules without the dev dependencies: npm ci brings them back for the tests.
 
 # 7. Costs money, not run, waits for the team's decision (optional; billed also while idle).
 #    One always-ready instance for the HTTP trigger group, so the first export after a quiet time has no cold start.
