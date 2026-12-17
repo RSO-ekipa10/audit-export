@@ -72,6 +72,10 @@ stops at a row boundary looks complete; a closing line that says "cut here" woul
 expects. Therefore:
 
 - A failure on any page, and the deadline, give a **problem**, never part of a file.
+- So does a page that breaks the audit service's contract. Every entry is checked for the fields `AuditEntry` requires
+  and their types (`seq` a whole number from 1, the times date-times, the hashes 64 hex digits, `actor`,
+  `correlationId` and `causationId` text or null, `payload` present); one broken entry ends the export with
+  `502 upstream_bad_response` instead of becoming a row of empty cells.
 - Only the **row cap** (`EXPORT_MAX_ROWS`, default 50 000) ends a file early. It then holds the newest rows, and the
   caller is told three times: `X-Export-Truncated: true`, `X-Export-Rows`, and a file name that ends in `-truncated`
   (`audit-acme-2026-03-11-truncated.csv`), so the warning stays with the file when it is saved and passed on. A log
@@ -233,7 +237,7 @@ src/functions/auditExport.ts   registration with the host (app.http, anonymous, 
 src/handler.ts                 adapter: the host's request and context to the export; settings, one client per process
 src/export.ts                  the flow: token, query, paging, file, failures as problems
 src/query.ts                   validation of the caller's query (the filters of GET /v1/audit)
-src/upstream.ts                client of the audit service: timeout, retry, Retry-After, circuit breaker
+src/upstream.ts                client of the audit service: timeout, retry, Retry-After, circuit breaker, page checks
 src/pager.ts                   follows the cursor, applies the row cap, refuses a cursor that comes back
 src/csv.ts, src/jsonl.ts       the two writers
 src/naming.ts                  file name, tenant alias from the token

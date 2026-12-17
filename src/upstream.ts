@@ -2,6 +2,7 @@ import { ConsecutiveBreaker, DelegateBackoff, TimeoutStrategy, circuitBreaker, h
 import type { IRetryBackoffContext } from "cockatiel";
 import type { Config } from "./config.js";
 import type { FieldError } from "./problems.js";
+import { isDateTime } from "./query.js";
 import type { Filter } from "./query.js";
 
 // Client of the audit service behind the gateway's public address. A page is one GET /v1/audit with the caller's own
@@ -13,7 +14,7 @@ import type { Filter } from "./query.js";
 // 504); a wrong token, a missing role or a bad filter gets the same answer every time and is asked once, and so is a
 // 503 about the caller's organization alone.
 
-/** An entry as audit sends it (AuditEntry in contracts/audit.openapi.yaml). Fields unknown here are kept. */
+/** An entry as audit sends it (AuditEntry in contracts/audit.openapi.yaml), required fields checked, unknown ones kept. */
 export type AuditEntry = Record<string, unknown>;
 
 export interface AuditPage {
@@ -171,6 +172,34 @@ function readProblem(text: string): UpstreamProblem {
   return problem;
 }
 
+const HASH = /^[0-9a-f]{64}$/;
+const isText = (value: unknown): boolean => typeof value === "string";
+const isTextOrNull = (value: unknown): boolean => value === null || typeof value === "string";
+const isTime = (value: unknown): boolean => typeof value === "string" && isDateTime(value);
+const isHash = (value: unknown): boolean => typeof value === "string" && HASH.test(value);
+
+// The required fields of AuditEntry and what each holds. Without this a broken entry would become a row of empty
+// cells in a file answered 200. `payload` is any JSON value, null included, but it has to be there.
+const ENTRY_FIELDS: ReadonlyArray<readonly [string, (value: unknown) => boolean]> = [
+  ["seq", (value) => Number.isSafeInteger(value) && (value as number) >= 1],
+  ["eventId", isText],
+  ["eventType", isText],
+  ["source", isText],
+  ["subject", isText],
+  ["actor", isTextOrNull],
+  ["occurredAt", isTime],
+  ["recordedAt", isTime],
+  ["correlationId", isTextOrNull],
+  ["causationId", isTextOrNull],
+  ["payload", () => true],
+  ["prevHash", isHash],
+  ["hash", isHash],
+];
+
+/** The first required field the entry lacks or holds in a wrong form; undefined for a sound entry. */
+const faultOf = (entry: Record<string, unknown>): string | undefined =>
+  ENTRY_FIELDS.find(([field, holds]) => !Object.hasOwn(entry, field) || !holds(entry[field]))?.[0];
+
 function readPage(text: string): AuditPage {
   const body = parseJson(text);
   if (body === undefined) throw new UpstreamBadResponse("The audit service sent a body that is not JSON");
@@ -178,6 +207,10 @@ function readPage(text: string): AuditPage {
   const cursorOk = nextCursor === null || (typeof nextCursor === "string" && nextCursor !== "");
   if (!Array.isArray(items) || !items.every(isRecord) || !cursorOk) {
     throw new UpstreamBadResponse("The audit service sent a page that does not match its contract");
+  }
+  for (const entry of items) {
+    const fault = faultOf(entry);
+    if (fault !== undefined) throw new UpstreamBadResponse(`The audit service sent an entry without a valid ${fault}`);
   }
   return { items, nextCursor };
 }

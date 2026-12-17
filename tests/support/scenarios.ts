@@ -73,6 +73,10 @@ export const outages: Scenario[] = [
   scenario("a 429", 503, "upstream_busy", { audit: [problem(429, "too_many_requests", "slow down", { "retry-after": "3" })], retryAfter: "3" }),
   scenario("a status the export cannot use", 502, "upstream_unexpected_status", { audit: [problem(500, "internal_error")] }),
   scenario("a 200 that is no page", 502, "upstream_bad_response", { audit: [json(200, { unexpected: true })] }),
+  scenario("an entry on a later page that breaks the contract", 502, "upstream_bad_response", {
+    entries: 250,
+    audit: [pass, json(200, { items: [{ seq: 150, eventType: "si.chance.markets.MarketOpened.v1" }], nextCursor: null })],
+  }),
   scenario("a redirect", 502, "upstream_bad_response", { audit: [raw(307, null, { location: "http://elsewhere.example" })] }),
   scenario("a cursor the audit service refuses on a later page", 502, "upstream_bad_response", {
     entries: 250,

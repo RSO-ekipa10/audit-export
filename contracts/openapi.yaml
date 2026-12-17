@@ -198,7 +198,8 @@ paths:
             The audit service could not be used and the retries did not help. The code says why: `upstream_unreachable`
             (the network), `upstream_timeout` (a page took too long), `upstream_failed` (it answered `502` or `504`),
             `upstream_unexpected_status` (a status the export cannot use) or `upstream_bad_response` (a redirect, a body
-            that is no audit page, a cursor that does not move on).
+            that is no audit page, an entry without a field the audit service's contract requires, a cursor that does
+            not move on).
           headers:
             Retry-After:
               $ref: '#/components/headers/RetryAfter'

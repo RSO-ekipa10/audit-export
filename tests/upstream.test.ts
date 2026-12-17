@@ -2,8 +2,9 @@ import { isBrokenCircuitError } from "cockatiel";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UpstreamBadResponse, UpstreamClient, UpstreamRejected, UpstreamTransient, parseRetryAfter } from "../src/upstream.js";
 import type { PageRequest } from "../src/upstream.js";
+import { auditContract } from "./support/contracts.js";
 import { FakeAudit, hang, json, makeEntries, makeToken, networkError, pass, problem, raw } from "./support/fake-audit.js";
-import type { Responder } from "./support/fake-audit.js";
+import type { Entry, Responder } from "./support/fake-audit.js";
 import { TOKEN, setup, testConfig, upstreamOptions } from "./support/harness.js";
 
 const page = (overrides: Partial<PageRequest> = {}): PageRequest => ({
@@ -446,6 +447,59 @@ describe("a 200 that is not an audit page", () => {
     t.audit.respondWith(answer);
     expect(await failure(t.client.fetchPage(page(), untilTestEnds()))).toBeInstanceOf(UpstreamBadResponse);
     expect(t.audit.calls).toHaveLength(1);
+  });
+});
+
+describe("the entries of a page", () => {
+  const sound = (): Entry => ({ ...makeEntries(1)[0] });
+  const pageOf = (...items: unknown[]): Responder => json(200, { items, nextCursor: null });
+  const refusal = async (answer: Responder): Promise<unknown> => {
+    const t = setup();
+    t.audit.respondWith(answer);
+    const error = await failure(t.client.fetchPage(page(), untilTestEnds()));
+    expect(t.audit.calls).toHaveLength(1);
+    return error;
+  };
+  const required = auditContract.document["components"].schemas.AuditEntry.required as string[];
+
+  it.each(required)("are refused when one lacks %s", async (field) => {
+    const { [field]: _gone, ...entry } = sound();
+    const error = await refusal(pageOf(entry));
+    expect(error).toBeInstanceOf(UpstreamBadResponse);
+    expect(error).toMatchObject({ message: `The audit service sent an entry without a valid ${field}` });
+  });
+
+  it.each([
+    ["seq", "1"],
+    ["seq", 0],
+    ["seq", 1.5],
+    ["eventId", 17],
+    ["eventType", null],
+    ["source", ["/chance/markets"]],
+    ["subject", { id: "market-1" }],
+    ["actor", 4],
+    ["correlationId", false],
+    ["causationId", {}],
+    ["occurredAt", "yesterday"],
+    ["occurredAt", 1_772_323_200_000],
+    ["recordedAt", "2026-02-30T00:00:00Z"],
+    ["prevHash", "A".repeat(64)],
+    ["hash", "abc"],
+  ])("are refused when %s holds %j", async (field, value) => {
+    expect(await refusal(pageOf({ ...sound(), [field]: value }))).toMatchObject({ message: `The audit service sent an entry without a valid ${field}` });
+  });
+
+  it("are checked one by one, not only the first", async () => {
+    const { hash: _gone, ...broken } = sound();
+    expect(await refusal(pageOf(sound(), sound(), broken))).toBeInstanceOf(UpstreamBadResponse);
+  });
+
+  it("are taken with null where the contract allows it, any payload, and fields the contract does not name", async () => {
+    const t = setup();
+    const entry = { ...sound(), actor: null, correlationId: null, causationId: null, payload: null, note: "kept" };
+    t.audit.respondWith(pageOf(entry, { ...sound(), seq: 9_007_199_254_740_991, payload: [1, "two"] }));
+    const read = await t.client.fetchPage(page(), untilTestEnds());
+    expect(read.items).toEqual([entry, expect.objectContaining({ payload: [1, "two"] })]);
   });
 });
 
