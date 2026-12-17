@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "tsc -p tsconfig.build.json",
-    "start": "npm run build && func start"
+    "start": "npm run build && func start",
+    "local": "npm run build && node scripts/local-host.mjs"
   },
   "dependencies": {
     "@azure/functions": "4.17.0",
