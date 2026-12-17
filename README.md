@@ -185,7 +185,7 @@ is dropped, a browser cannot read `X-Export-Truncated`, `X-Export-Rows` or `Cont
 - **What was measured**: only a local run that shows the script works, not what Azure can carry. 5 s with 2
   connections against the local host, behind it a stand-in for the audit service that answers one page of two entries:
   10 196 requests, all `200`, p50 below 1 ms, p99 4 ms.
-- **The demo, once deployed**: start with a low ceiling (`--maximum-instance-count 2`) and the default concurrency,
+- **The load test, once deployed**: start with a low ceiling (`--maximum-instance-count 2`) and the default concurrency,
   run the load with a large tenant, and watch the duration, the failures, the instance count and the `503`s of the
   circuit breaker in Application Insights. Then raise the ceiling or the instance memory, or lower the HTTP
   concurrency, with `az functionapp scale config set` (parked below), and run the same load again.
@@ -243,7 +243,7 @@ src/csv.ts, src/jsonl.ts       the two writers
 src/naming.ts                  file name, tenant alias from the token
 src/problems.ts, correlation.ts, config.ts
 scripts/local-host.mjs         local stand-in for the Functions host (no Core Tools needed)
-scripts/load.mjs               autocannon load for the capacity demo (this machine only, unless allowed)
+scripts/load.mjs               autocannon load for the capacity test (this machine only, unless allowed)
 contracts/openapi.yaml         the contract of the endpoint
 contracts/audit.openapi.yaml   copy of the audit service's contract
 tests/                         Vitest, with a fake audit service held against the contract
@@ -291,13 +291,17 @@ az functionapp scale config set --resource-group <RESOURCE_GROUP> --name <APP_NA
 az functionapp scale config set --resource-group <RESOURCE_GROUP> --name <APP_NAME> --trigger-type http --trigger-settings perInstanceConcurrency=8
 
 # 6. Costs money, not run, waits for the team's decision.
-#    Deploy, route A (Core Tools; builds from the project folder and honours .funcignore):
-npm ci && npm run build
+#    Deploy, route A (Core Tools): it packs the project folder as it is on disk, node_modules included, minus what
+#    .funcignore names. So build, keep the production dependencies only, and publish; --list-included-files first
+#    shows the package instead of publishing it (it still looks the app up on Azure).
+npm ci && npm run build && npm prune --omit=dev
+func azure functionapp publish <APP_NAME> --list-included-files
 func azure functionapp publish <APP_NAME>
 #    Deploy, route B (a zip package, no Core Tools): build, keep the production dependencies only, zip, upload.
 npm ci && npm run build && npm prune --omit=dev
 zip -r audit-export.zip dist host.json package.json node_modules
 az functionapp deployment source config-zip --resource-group <RESOURCE_GROUP> --name <APP_NAME> --src audit-export.zip
+#    Both routes leave node_modules without the dev dependencies: npm ci brings them back for the tests.
 
 # 7. Costs money, not run, waits for the team's decision (optional; billed also while idle).
 #    One always-ready instance for the HTTP trigger group, so the first export after a quiet time has no cold start.
