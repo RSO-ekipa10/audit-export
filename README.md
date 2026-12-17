@@ -61,7 +61,7 @@ otherwise the function makes one. It goes to the audit service with every page a
 | `403`, `404` | The audit service's own answer, passed on with its code: no `tenant-admin` role or no tenant; nothing at the address |
 | `500` | Something unexpected broke (`internal_error`); the answer says no more than that |
 | `502` | The audit service cannot be reached, does not answer in time, failed (`502`, `504`), answered something unexpected or a page that does not match its contract |
-| `503` | The audit service is not ready (`tenant_not_ready`) or busy, or the circuit breaker is open; `Retry-After` says when to come back, where that is known |
+| `503` | The audit service is not available or not yet ready for the tenant (`upstream_unavailable`), busy (`upstream_busy`), or the circuit breaker is open (`upstream_circuit_open`); `Retry-After` says when to come back, where that is known |
 | `504` | The export did not finish within its deadline (`export_deadline_exceeded`); narrow it with `from`, `to` or `type` |
 
 ### A file never looks complete when it is not
@@ -103,12 +103,16 @@ The same pattern as in the services, built with cockatiel:
   `UPSTREAM_RETRY_MAX_MS`, plus up to 25 % jitter), only where a repeat can help: a network error, a page timeout and
   `502`, `503`, `504` (a GET is safe to repeat). A wrong token (`401`), a missing role (`403`), a missing resource
   (`404`) and a bad filter (`400`) are asked once.
+- **A `503` about the caller's tenant alone** is asked once as well: `tenant_not_ready`, while the tenant's log does
+  not exist yet (its creation event has not reached the audit service). The export answers it at once with
+  `503 upstream_unavailable` and the audit service's `Retry-After`, instead of holding the instance through the wait.
 - **`Retry-After` is respected**: the next try waits at least that long. A wait longer than `UPSTREAM_RETRY_MAX_MS` is
   not waited for; the failure is reported, together with the `Retry-After`.
 - A **circuit breaker** shared by all exports of an instance: `UPSTREAM_BREAKER_THRESHOLD` outages in a row open it for
-  `UPSTREAM_BREAKER_RESET_MS`. Every try of a retried page counts. What the caller got wrong does not, and neither
-  does an export that ran into its own deadline: the audit service is not to blame for it, and the breaker is shared
-  with the exports of other tenants.
+  `UPSTREAM_BREAKER_RESET_MS`. Every try of a retried page counts. What the caller got wrong does not, nor does a `503`
+  about one tenant, nor an export that ran into its own deadline: the audit service is not to blame for them, and the
+  breaker is shared with the exports of other tenants. A `503` of the service itself (`identity_provider_unavailable`,
+  or the gateway's own without a problem body) is an outage and counts.
 - **Redirects are never followed**: they would carry the token to another address.
 - An **overall deadline** (`EXPORT_DEADLINE_MS`, default 180 s) ends an export that takes too long with `504`. It
   stays below the function timeout in `host.json` (225 s), which stays below the 230 seconds after which the platform

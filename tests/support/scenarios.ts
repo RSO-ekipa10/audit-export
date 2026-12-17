@@ -59,8 +59,15 @@ export const refusals: Scenario[] = [
 ];
 
 export const outages: Scenario[] = [
-  scenario("a 503 with Retry-After", 503, "upstream_unavailable", { audit: [problem(503, "tenant_not_ready", "later", { "retry-after": "5" })], retryAfter: "5" }),
-  scenario("a 503 without one", 503, "upstream_unavailable", { audit: [problem(503, "tenant_not_ready")] }),
+  scenario("a 503 with Retry-After", 503, "upstream_unavailable", {
+    audit: [problem(503, "identity_provider_unavailable", "later", { "retry-after": "5" })],
+    retryAfter: "5",
+  }),
+  scenario("a 503 without one", 503, "upstream_unavailable", { audit: [raw(503, "no available server")] }),
+  scenario("a 503 about the caller's tenant alone", 503, "upstream_unavailable", {
+    audit: [problem(503, "tenant_not_ready", "later", { "retry-after": "5" })],
+    retryAfter: "5",
+  }),
   scenario("a 502", 502, "upstream_failed", { audit: [problem(502, "bad_gateway")] }),
   scenario("a 504 with Retry-After", 502, "upstream_failed", { audit: [problem(504, "gateway_timeout", "later", { "retry-after": "2" })], retryAfter: "2" }),
   scenario("a 429", 503, "upstream_busy", { audit: [problem(429, "too_many_requests", "slow down", { "retry-after": "3" })], retryAfter: "3" }),

@@ -22,7 +22,11 @@ const failure = (outcome: Promise<unknown>): Promise<unknown> =>
     },
     (error: unknown) => error,
   );
-const notReady = problem(503, "tenant_not_ready");
+// A 503 of the service itself: while the identity provider's keys cannot be fetched, no token can be checked.
+const unavailable = problem(503, "identity_provider_unavailable");
+// A 503 about one organization: its log does not exist yet.
+const notReady = problem(503, "tenant_not_ready", "later", { "retry-after": "5" });
+const newcomer = page({ authorization: `Bearer ${makeToken({ organization: { "new-co": { groups: ["/tenant-admin"] } } })}` });
 
 /** Wraps responders so that each call notes how long after `since` it came (fake timers make that exact). */
 function timed(since: number, responders: Responder[]): { at: number[]; script: Responder[] } {
@@ -177,7 +181,12 @@ describe("an outage", () => {
   });
 
   it.each([
-    ["a status", { retries: 2 }, problem(503, "tenant_not_ready", "later", { "retry-after": "0" }), { reason: "status", status: 503, retryAfterMs: 0 }],
+    [
+      "a status",
+      { retries: 2 },
+      problem(503, "identity_provider_unavailable", "later", { "retry-after": "0" }),
+      { reason: "status", status: 503, retryAfterMs: 0, code: "identity_provider_unavailable" },
+    ],
     ["the network", { retries: 2 }, networkError, { reason: "network" }],
     ["the page timeout", { retries: 2, pageTimeoutMs: 10 }, hang, { reason: "timeout" }],
   ])("ends the page after the configured tries and names %s as the cause", async (_name, config, down, expected) => {
@@ -191,9 +200,32 @@ describe("an outage", () => {
 
   it("is asked once when no retries are configured", async () => {
     const t = setup({ config: { retries: 0 } });
-    t.audit.respondWith(notReady);
+    t.audit.respondWith(unavailable);
     expect(await failure(t.client.fetchPage(page(), untilTestEnds()))).toBeInstanceOf(UpstreamTransient);
     expect(t.audit.calls).toHaveLength(1);
+  });
+});
+
+describe("a 503 about the caller's organization alone", () => {
+  it("is asked once, even with time and retries to spare, and keeps its code and its Retry-After", async () => {
+    const t = setup({ entries: 2, config: { retries: 3, retryMaxMs: 10_000 } });
+    t.audit.respondWith(notReady);
+    const error = await failure(t.client.fetchPage(newcomer, untilTestEnds()));
+    expect(error).toBeInstanceOf(UpstreamTransient);
+    expect(error).toMatchObject({ status: 503, code: "tenant_not_ready", retryAfterMs: 5000, organizationScoped: true });
+    expect(t.audit.calls).toHaveLength(1);
+  });
+
+  it.each([
+    ["a 503 of the service itself", unavailable],
+    ["a 503 without a problem body, as the gateway sends it", raw(503, "no available server")],
+    ["the code on a 502", problem(502, "tenant_not_ready")],
+  ])("is not what %s is: that one is tried again", async (_name, down) => {
+    const t = setup({ entries: 2, config: { retries: 1 } });
+    t.audit.respondWith(down, down);
+    const error = await failure(t.client.fetchPage(page(), untilTestEnds()));
+    expect(error).toMatchObject({ name: "UpstreamTransient", organizationScoped: false });
+    expect(t.audit.calls).toHaveLength(2);
   });
 });
 
@@ -201,7 +233,7 @@ describe("the wait between two tries", () => {
   it("doubles from the base and stops growing at the longest wait", async () => {
     vi.useFakeTimers();
     const t = setup({ entries: 1, config: { retries: 4, retryBaseMs: 100, retryMaxMs: 250 } });
-    const { at, script } = timed(Date.now(), [notReady, notReady, notReady, notReady, pass]);
+    const { at, script } = timed(Date.now(), [unavailable, unavailable, unavailable, unavailable, pass]);
     t.audit.respondWith(...script);
 
     const outcome = t.client.fetchPage(page(), untilTestEnds());
@@ -215,7 +247,7 @@ describe("the wait between two tries", () => {
     vi.useFakeTimers();
     const t = setup({ entries: 1, config: { retryBaseMs: 100, retryMaxMs: 1000 } });
     const client = new UpstreamClient({ ...upstreamOptions(t.config, t.audit.fetch), random: () => 1 });
-    const { at, script } = timed(Date.now(), [notReady, pass]);
+    const { at, script } = timed(Date.now(), [unavailable, pass]);
     t.audit.respondWith(...script);
 
     const outcome = client.fetchPage(page(), untilTestEnds());
@@ -228,7 +260,7 @@ describe("the wait between two tries", () => {
   it("is not started when the longest one could end after the export does", async () => {
     vi.useFakeTimers();
     const t = setup({ config: { retries: 2, retryBaseMs: 10, retryMaxMs: 4000 } });
-    t.audit.respondWith(notReady);
+    t.audit.respondWith(unavailable);
 
     const outcome = failure(t.client.fetchPage(page({ deadlineAt: Date.now() + 5000 }), untilTestEnds()));
     await vi.advanceTimersByTimeAsync(20_000);
@@ -239,7 +271,7 @@ describe("the wait between two tries", () => {
 
   it("is taken while the export has time for it", async () => {
     const t = setup({ entries: 1 });
-    t.audit.respondWith(notReady);
+    t.audit.respondWith(unavailable);
     expect((await t.client.fetchPage(page({ deadlineAt: Date.now() + 60_000 }), untilTestEnds())).items).toHaveLength(1);
     expect(t.audit.calls).toHaveLength(2);
   });
@@ -249,7 +281,7 @@ describe("Retry-After", () => {
   it("is waited for before the next try, when it is longer than the backoff", async () => {
     vi.useFakeTimers();
     const t = setup({ entries: 2, config: { retryMaxMs: 5000 } });
-    const { at, script } = timed(Date.now(), [problem(503, "tenant_not_ready", "later", { "retry-after": "2" }), pass]);
+    const { at, script } = timed(Date.now(), [problem(503, "identity_provider_unavailable", "later", { "retry-after": "2" }), pass]);
     t.audit.respondWith(...script);
 
     const outcome = t.client.fetchPage(page(), untilTestEnds());
@@ -261,7 +293,7 @@ describe("Retry-After", () => {
 
   it("is not waited for when it is longer than the longest wait: the failure is reported with it", async () => {
     const t = setup({ config: { retryMaxMs: 50 } });
-    t.audit.respondWith(problem(503, "tenant_not_ready", "later", { "retry-after": "120" }));
+    t.audit.respondWith(problem(503, "identity_provider_unavailable", "later", { "retry-after": "120" }));
     const error = await failure(t.client.fetchPage(page(), untilTestEnds()));
     expect(error).toMatchObject({ name: "UpstreamTransient", status: 503, retryAfterMs: 120_000 });
     expect(t.audit.calls).toHaveLength(1);
@@ -269,7 +301,7 @@ describe("Retry-After", () => {
 
   it("is not waited for when the export would be over by then", async () => {
     const t = setup({ config: { retryMaxMs: 5000 } });
-    t.audit.respondWith(problem(503, "tenant_not_ready", "later", { "retry-after": "3" }));
+    t.audit.respondWith(problem(503, "identity_provider_unavailable", "later", { "retry-after": "3" }));
     const error = await failure(t.client.fetchPage(page({ deadlineAt: Date.now() + 1000 }), untilTestEnds()));
     expect(error).toMatchObject({ name: "UpstreamTransient", retryAfterMs: 3000 });
     expect(t.audit.calls).toHaveLength(1);
@@ -295,7 +327,7 @@ describe("the circuit breaker", () => {
   it("opens after outages in a row, refuses calls without asking the service, and lets one through after the reset time", async () => {
     vi.useFakeTimers();
     const t = setup({ entries: 2, config: { retries: 0, breakerThreshold: 3, breakerResetMs: 1000 } });
-    t.audit.respondWith(notReady, notReady, notReady);
+    t.audit.respondWith(unavailable, unavailable, unavailable);
     for (let call = 0; call < 3; call += 1) {
       expect(await failure(t.client.fetchPage(page(), untilTestEnds()))).toBeInstanceOf(UpstreamTransient);
     }
@@ -312,7 +344,7 @@ describe("the circuit breaker", () => {
   it("opens again at once when the try after the reset time fails too", async () => {
     vi.useFakeTimers();
     const t = setup({ config: { retries: 0, breakerThreshold: 2, breakerResetMs: 1000 } });
-    t.audit.respondWith(notReady, notReady, notReady);
+    t.audit.respondWith(unavailable, unavailable, unavailable);
     await failure(t.client.fetchPage(page(), untilTestEnds()));
     await failure(t.client.fetchPage(page(), untilTestEnds()));
     await vi.advanceTimersByTimeAsync(1001);
@@ -324,7 +356,7 @@ describe("the circuit breaker", () => {
 
   it("counts every try of a retried page, so one export is enough to notice a service that is down", async () => {
     const t = setup({ config: { retries: 2, breakerThreshold: 3 } });
-    t.audit.respondWith(notReady, notReady, notReady);
+    t.audit.respondWith(unavailable, unavailable, unavailable);
     expect(await failure(t.client.fetchPage(page(), untilTestEnds()))).toBeInstanceOf(UpstreamTransient);
     expect(isBrokenCircuitError(await failure(t.client.fetchPage(page(), untilTestEnds())))).toBe(true);
     expect(t.audit.calls).toHaveLength(3);
@@ -339,6 +371,31 @@ describe("the circuit breaker", () => {
     expect(isBrokenCircuitError(await failure(t.client.fetchPage(page(), untilTestEnds())))).toBe(true);
   });
 
+  it("stays closed for the other organizations after exports of one whose log is not there yet", async () => {
+    const t = setup({ entries: 1, config: { retries: 2, breakerThreshold: 2 } });
+    t.audit.respondWith(notReady, notReady);
+    for (let call = 0; call < 2; call += 1) {
+      expect(await failure(t.client.fetchPage(newcomer, untilTestEnds()))).toMatchObject({ code: "tenant_not_ready" });
+    }
+    expect((await t.client.fetchPage(page(), untilTestEnds())).items).toHaveLength(1);
+    expect(t.audit.calls).toHaveLength(3);
+  });
+
+  it.each([
+    ["a refused connection", networkError],
+    ["a 502", problem(502, "bad_gateway")],
+    ["a 503 of the service itself", unavailable],
+    ["a 503 of the gateway, without a problem body", raw(503, "no available server")],
+  ])("still opens on a real outage: %s", async (_name, down) => {
+    const t = setup({ entries: 1, config: { retries: 0, breakerThreshold: 2 } });
+    t.audit.respondWith(down, down);
+    for (let call = 0; call < 2; call += 1) {
+      expect(await failure(t.client.fetchPage(page(), untilTestEnds()))).toBeInstanceOf(UpstreamTransient);
+    }
+    expect(isBrokenCircuitError(await failure(t.client.fetchPage(page(), untilTestEnds())))).toBe(true);
+    expect(t.audit.calls).toHaveLength(2);
+  });
+
   it("does not count what the caller got wrong: a refused token or filter is no outage", async () => {
     const t = setup({ entries: 1, config: { retries: 0, breakerThreshold: 2 } });
     const refusedToken = problem(401, "unauthorized");
@@ -351,14 +408,14 @@ describe("the circuit breaker", () => {
 
   it("starts counting anew after a page that was read", async () => {
     const t = setup({ entries: 1, config: { retries: 0, breakerThreshold: 2 } });
-    t.audit.respondWith(notReady, pass, notReady);
+    t.audit.respondWith(unavailable, pass, unavailable);
     expect(await failure(t.client.fetchPage(page(), untilTestEnds()))).toBeInstanceOf(UpstreamTransient);
     await t.client.fetchPage(page(), untilTestEnds());
     expect(await failure(t.client.fetchPage(page(), untilTestEnds()))).toBeInstanceOf(UpstreamTransient);
     expect((await t.client.fetchPage(page(), untilTestEnds())).items).toHaveLength(1);
   });
 
-  // The breaker is shared by every export of the instance; one tenant's long exports must not close it for the others.
+  // The breaker is shared by every export of the instance; one tenant's long exports must not open it for the others.
   it("does not count an export that ran into its own deadline", async () => {
     const t = setup({ entries: 1, config: { retries: 0, breakerThreshold: 3, pageTimeoutMs: 5000 } });
     t.audit.respondWith(hang, hang, hang, hang);
