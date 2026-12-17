@@ -55,6 +55,9 @@ problem (`application/problem+json`, type `urn:chance:problem:<code>`).
 - **JSON Lines**: one entry per line with every field the audit service sent.
 - The order is the audit service's: newest first (`seq` descending). With the hash columns a reader can check the chain
   of the exported rows (see `contracts/README.md` of the audit service).
+- The file is named `audit-<tenant alias>-<UTC date>.<format>`. The alias is the one organization in the token's
+  `organization` claim (`AUTH_TENANT_CLAIM`); it only names the file and is reduced to letters, digits, `.`, `_` and
+  `-`. A token that does not name exactly one organization gives `audit-tenant-...`.
 
 ## Resilience on the call to the audit service
 
