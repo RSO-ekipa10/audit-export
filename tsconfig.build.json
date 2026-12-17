@@ -1,4 +1,5 @@
 // Production build: src/ into dist/ as ES modules for Node.js 24; the tests stay out of dist/.
+// The Functions host finds the registered function through "main" of package.json (dist/functions/*.js).
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {

@@ -11,6 +11,8 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],
+      // The registration is one app.http call that only a running host can execute.
+      exclude: ["src/functions/**"],
       reporter: ["text", "lcov", "json-summary"],
       reportsDirectory: "coverage",
       thresholds: { lines: 80, functions: 80, statements: 80, branches: 80 },

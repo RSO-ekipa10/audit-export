@@ -3,7 +3,7 @@ import type { Config } from "../../src/config.js";
 import { handleExport } from "../../src/export.js";
 import type { ExportDeps, Logger } from "../../src/export.js";
 import type { HttpResult } from "../../src/problems.js";
-import { UpstreamClient } from "../../src/upstream.js";
+import { UpstreamClient, upstreamOptionsOf } from "../../src/upstream.js";
 import type { UpstreamOptions } from "../../src/upstream.js";
 import { FakeAudit, makeEntries, makeToken } from "./fake-audit.js";
 import type { Entry } from "./fake-audit.js";
@@ -25,16 +25,10 @@ export const testConfig = (overrides: Partial<Config> = {}): Config => ({
   ...overrides,
 });
 
+/** The client options of those settings, with the given fetch and without jitter, so a test knows every wait exactly. */
 export const upstreamOptions = (config: Config, fetchFn: typeof fetch): UpstreamOptions => ({
-  baseUrl: config.auditApiBaseUrl,
-  pageTimeoutMs: config.pageTimeoutMs,
-  retries: config.retries,
-  retryBaseMs: config.retryBaseMs,
-  retryMaxMs: config.retryMaxMs,
-  breakerThreshold: config.breakerThreshold,
-  breakerResetMs: config.breakerResetMs,
+  ...upstreamOptionsOf(config),
   fetchFn,
-  // No jitter, so a test knows every wait exactly.
   random: () => 0,
 });
 

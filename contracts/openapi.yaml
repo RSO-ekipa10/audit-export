@@ -179,7 +179,9 @@ paths:
         '404':
           $ref: '#/components/responses/PassedOn'
         '500':
-          description: Something unexpected broke (code `internal_error`); the answer says no more than that
+          description: |
+            Something unexpected broke (code `internal_error`), or the app settings of the function are wrong (code
+            `misconfigured`). The answer says no more than that; the log of the function does.
           headers:
             X-Correlation-Id:
               $ref: '#/components/headers/CorrelationId'

@@ -5,7 +5,7 @@ log of their tenant as one CSV or JSON Lines file.
 
 > **Status: the proposed function, built locally, not deployed.** Which function to build is still open for the team,
 > so nothing here exists on Azure. The platform is the proposal of ADR-038 (Azure Functions, Flex Consumption,
-> TypeScript).
+> TypeScript). Everything that would create or change an Azure resource is parked at the end of this file.
 
 ## Why this function, and why serverless
 
@@ -25,6 +25,9 @@ function          --GET /v1/audit?...&limit=100&cursor=...   same token, X-Corre
 - The function **never sees a database**. It reads the audit service page by page through the gateway's public address
   (app setting `AUDIT_API_BASE_URL`), with the caller's own token. Tenant isolation and the `tenant-admin` check
   therefore stay where they are, in the audit service and the gateway; the function decides nothing about access.
+- `authLevel` is `anonymous`: the bearer token **is** the authorization. A function key would be a second credential,
+  and one that a web page cannot keep secret. A request without a bearer token is answered `401` before anything else
+  happens; the token is forwarded and never logged.
 - What it may send and what comes back is fixed by `contracts/audit.openapi.yaml`, a copy of the audit service's
   `contracts/openapi.yaml` (that file is the truth; the copy has to follow it). In the unit tests a fake audit service
   holds every request of the function and every answer of its own against the copy.
@@ -108,8 +111,8 @@ The same pattern as in the services, built with cockatiel:
   with the exports of other tenants.
 - **Redirects are never followed**: they would carry the token to another address.
 - An **overall deadline** (`EXPORT_DEADLINE_MS`, default 180 s) ends an export that takes too long with `504`. It
-  stays below the 230 seconds after which the platform cuts any HTTP request. A retry is not started when its longest
-  possible wait could end after that deadline.
+  stays below the function timeout in `host.json` (225 s), which stays below the 230 seconds after which the platform
+  cuts any HTTP request. A retry is not started when its longest possible wait could end after that deadline.
 
 ## App settings
 
@@ -127,13 +130,177 @@ The same pattern as in the services, built with cockatiel:
 | `EXPORT_CSV_BOM` | `true` | UTF-8 byte order mark at the start of a CSV file |
 
 None of them is a secret: the caller's own token is the only credential, and the function never stores it.
+`local.settings.example.json` holds placeholders; the real `local.settings.json` is ignored by git. With a wrong or
+missing setting every request is answered `500 misconfigured`; the log names the setting, never a value.
+
+## CORS
+
+The web UI calls the function from the browser, so the function app has to allow the origin of the web UI: platform
+CORS, not code, with the exact origin and no wildcard. Locally that is `Host.CORS` in `local.settings.json`. The
+function itself sends `Access-Control-Expose-Headers`, so that a page can read `Content-Disposition`,
+`X-Correlation-Id`, `X-Export-Rows`, `X-Export-Truncated` and `Retry-After`; none of them is a header a browser
+shows to a page of another origin by default.
+
+**Known risk.** Microsoft's App Service documentation warns that platform CORS and CORS code of one's own do not work
+together: the platform's takes precedence and one's own has no effect. Whether the CORS layer of a function app passes
+the function's `Access-Control-Expose-Headers` through is not checked here; it can only be seen on a deployed app. If it
+is dropped, a browser cannot read `X-Export-Truncated`, `X-Export-Rows` or `Content-Disposition`. Two things follow:
+
+- A page that calls the function must never take an unreadable `X-Export-Truncated` for "not cut". It can still save
+  the file, but it has to say that it could not confirm whether the file is complete.
+- To get the headers through, the team decides between (a) checking on the deployed app that the platform layer keeps
+  the function's headers, and (b) leaving the platform's list of allowed origins empty and answering CORS in the
+  function (an `OPTIONS` route and a setting with the exact origins; not built). The local host
+  (`scripts/local-host.mjs`) sends the function's own headers and the CORS headers together, so a local run cannot
+  show this problem either way.
+
+## Monitoring and scaling for requirement 16
+
+- **Application Insights.** `host.json` sends the function's logs and the host's request telemetry there; sampling is
+  on, but requests and exceptions are never sampled out. Every export writes one log line (rows, pages, truncated,
+  duration, the names of the filters, the correlation id; never a token, a filter value or an entry), so the
+  correlation id a user sees in the web UI finds the same export in the logs of the audit service.
+- **What to watch under load**: the duration and the failures of the requests, the number of instances, the share of
+  `502` and `503`, and the pauses of the circuit breaker (`upstream_circuit_open`).
+- **What to adjust** on Flex Consumption: the **maximum instance count** (the ceiling for instances added on demand;
+  the plan allows up to 1 000), the **instance memory** (512, 2 048 or 4 096 MB; 2 048 by default), and the **HTTP
+  concurrency** per instance (the default follows the instance size: 4 at 512 MB, 16 at 2 048 MB, 32 at 4 096 MB; a
+  lower concurrency means more instances for the same load). An export holds its file in memory, so the concurrency
+  times the largest file has to fit the instance memory.
+- **The load**: `scripts/load.mjs` (autocannon 8.0.0, pinned) sends concurrent exports with one tenant admin's token
+  and prints the answers by status, the latency (p50, p97.5, p99, max), the data volume and the errors. It ends with
+  exit code 1 on an error, a timeout or an answer outside `2xx`. Its settings are environment variables, so the token
+  is not on a command line: `LOAD_URL` (for example `http://127.0.0.1:7071/api/audit-export?format=csv`), `LOAD_TOKEN`,
+  `LOAD_CONNECTIONS` (default 4) and `LOAD_DURATION` in seconds (default 10), then `npm run load`. It **refuses a
+  target that is not this machine** unless `LOAD_ALLOW_REMOTE=yes`, which only the team sets: every export of a
+  deployed app is billed execution time and a read of the audit service.
+- **What was measured**: only a local run that shows the script works, not what Azure can carry. 5 s with 2
+  connections against the local host, behind it a stand-in for the audit service that answers one page of two entries:
+  10 196 requests, all `200`, p50 below 1 ms, p99 4 ms.
+- **The demo, once deployed**: start with a low ceiling (`--maximum-instance-count 2`) and the default concurrency,
+  run the load with a large tenant, and watch the duration, the failures, the instance count and the `503`s of the
+  circuit breaker in Application Insights. Then raise the ceiling or the instance memory, or lower the HTTP
+  concurrency, with `az functionapp scale config set` (parked below), and run the same load again.
 
 ## Run it locally
+
+- **Unit tests, no host** (`npm test`): the audit service is a fake whose requests and answers are held against the
+  contract.
+- **The local host, no Azure Functions Core Tools**: `npm run local` builds and starts `scripts/local-host.mjs`, a small
+  Node HTTP server that gives `GET /api/audit-export` to the handler that `src/functions/auditExport.ts` registers
+  (`createHandler`), through the real `HttpRequest` and `InvocationContext` of `@azure/functions`. The settings are
+  environment variables: `AUDIT_API_BASE_URL` (for example `http://127.0.0.1:8080`), `LOCAL_HOST_PORT` (default 7071),
+  and `LOCAL_HOST_CORS=http://localhost:5173` to let the dev server of the web UI call it. It does **not** show what
+  only the real host does: the route table, the query map (a repeated parameter), platform CORS, the 230 s cut, scale.
+- **With Azure Functions Core Tools** (not installed on the machine this was built on, so not run): copy
+  `local.settings.example.json` to `local.settings.json`, set `AUDIT_API_BASE_URL`, then `npm start` (builds, then
+  `func start`); it listens on `http://localhost:7071/api/audit-export`.
+- **What was run through the local host**, with no audit service behind the configured address: `401` without a
+  token (nothing is sent upstream), `400` for `limit=5`, `502 upstream_unreachable` with a token after the retries, the
+  preflight of the allowed origin, `404` for another path and `405` for another method. An export end to end against a
+  running audit service has not been made yet.
 
 ```
 npm install
 npm run lint
 npm run typecheck
 npm test            # Vitest, coverage gate 80 %: npm test -- --coverage
-npm run build       # tsc to dist/
+npm run build       # tsc to dist/, where "main" of package.json points the host
+npm run local       # the local host on http://127.0.0.1:7071/api/audit-export
 ```
+
+## The web UI
+
+The function is made for the audit page of the web UI (tenant admin): an Export control that asks for CSV or JSON
+Lines, sends the user's own token and the filters applied on the page, and saves the file. What the web UI needs for
+it:
+
+- the address of the function in its runtime configuration (`https://<app>.azurewebsites.net/api/audit-export`, no
+  query); without it there is nothing to call;
+- its origin allowed by the function app (CORS above), and the origin of the function in `connect-src` of its own
+  Content-Security-Policy;
+- on a failed export, the `code` of the problem and the `X-Correlation-Id` to show as a reference;
+- on `X-Export-Truncated: true`, a plain word to the user that the file was cut at the row cap.
+
+## Layout
+
+```
+src/functions/auditExport.ts   registration with the host (app.http, anonymous, route audit-export)
+src/handler.ts                 adapter: the host's request and context to the export; settings, one client per process
+src/export.ts                  the flow: token, query, paging, file, failures as problems
+src/query.ts                   validation of the caller's query (the filters of GET /v1/audit)
+src/upstream.ts                client of the audit service: timeout, retry, Retry-After, circuit breaker
+src/pager.ts                   follows the cursor, applies the row cap, refuses a cursor that comes back
+src/csv.ts, src/jsonl.ts       the two writers
+src/naming.ts                  file name, tenant alias from the token
+src/problems.ts, correlation.ts, config.ts
+scripts/local-host.mjs         local stand-in for the Functions host (no Core Tools needed)
+scripts/load.mjs               autocannon load for the capacity demo (this machine only, unless allowed)
+contracts/openapi.yaml         the contract of the endpoint
+contracts/audit.openapi.yaml   copy of the audit service's contract
+tests/                         Vitest, with a fake audit service held against the contract
+host.json, local.settings.example.json, .funcignore
+```
+
+## Parked: creating and deploying it on Azure
+
+**Nothing below has been run.** Every block creates or changes something on Azure: it **costs money, has not been run
+and waits for the team's decision** on this function. The commands follow Microsoft Learn (the Flex Consumption how-to
+and the `az functionapp` reference); the names in angle brackets are the team's to choose. They are meant to be run in
+this order, from a shell where `az login` was done for the right subscription.
+
+```bash
+# 0. Costs money, not run, waits for the team's decision.
+#    What Flex Consumption offers: the regions, and whether Node.js 24 is among the runtimes of the chosen one.
+az login
+az functionapp list-flexconsumption-locations --query "sort_by(@, &name)[].{Region:name}" -o table
+az functionapp list-flexconsumption-runtimes --location <REGION> --runtime node -o table
+
+# 1. Costs money, not run, waits for the team's decision.
+#    A resource group and a general-purpose storage account; the deployment packages live in its blob container.
+az group create --name <RESOURCE_GROUP> --location <REGION>
+az storage account create --name <STORAGE_NAME> --location <REGION> --resource-group <RESOURCE_GROUP> --sku Standard_LRS --allow-blob-public-access false
+
+# 2. Costs money, not run, waits for the team's decision.
+#    The function app on Flex Consumption. This also creates an Application Insights instance in the resource group.
+az functionapp create --resource-group <RESOURCE_GROUP> --name <APP_NAME> --storage-account <STORAGE_NAME> --flexconsumption-location <REGION> --runtime node --runtime-version 24
+
+# 3. Costs money, not run, waits for the team's decision.
+#    App settings: the public address of the gateway, and the limits. None of them is a secret.
+az functionapp config appsettings set --resource-group <RESOURCE_GROUP> --name <APP_NAME> --settings AUDIT_API_BASE_URL=https://<GATEWAY_HOST> EXPORT_MAX_ROWS=50000 EXPORT_DEADLINE_MS=180000
+
+# 4. Costs money, not run, waits for the team's decision.
+#    CORS: the origin of the web UI, no wildcard. Known risk (section CORS): the platform's list may drop the
+#    function's own Access-Control-Expose-Headers. Check that on the deployed app after block 6; if it happens, decide
+#    between an empty list here with CORS answered in the function (not built) and a web UI that cannot confirm
+#    whether a file is complete.
+az functionapp cors add --resource-group <RESOURCE_GROUP> --name <APP_NAME> --allowed-origins https://<WEB_UI_HOST>
+
+# 5. Costs money, not run, waits for the team's decision.
+#    Capacity (requirement 16): the instance ceiling, the instance memory (512, 2048 or 4096 MB) and the HTTP
+#    concurrency per instance. An export holds its file in memory: concurrency times the largest file must fit.
+az functionapp scale config set --resource-group <RESOURCE_GROUP> --name <APP_NAME> --maximum-instance-count 40 --instance-memory 2048
+az functionapp scale config set --resource-group <RESOURCE_GROUP> --name <APP_NAME> --trigger-type http --trigger-settings perInstanceConcurrency=8
+
+# 6. Costs money, not run, waits for the team's decision.
+#    Deploy, route A (Core Tools; builds from the project folder and honours .funcignore):
+npm ci && npm run build
+func azure functionapp publish <APP_NAME>
+#    Deploy, route B (a zip package, no Core Tools): build, keep the production dependencies only, zip, upload.
+npm ci && npm run build && npm prune --omit=dev
+zip -r audit-export.zip dist host.json package.json node_modules
+az functionapp deployment source config-zip --resource-group <RESOURCE_GROUP> --name <APP_NAME> --src audit-export.zip
+
+# 7. Costs money, not run, waits for the team's decision (optional; billed also while idle).
+#    One always-ready instance for the HTTP trigger group, so the first export after a quiet time has no cold start.
+az functionapp scale config always-ready set --resource-group <RESOURCE_GROUP> --name <APP_NAME> --settings http=1
+
+# 8. Not run, waits for the team's decision. Removes everything above.
+az group delete --name <RESOURCE_GROUP>
+```
+
+After block 6 the web UI gets `https://<APP_NAME>.azurewebsites.net/api/audit-export` as the address of the function,
+and the deployed app is the place to check what could not be checked here: that `request.url` keeps a repeated query
+parameter in the real host, that `"main": "dist/functions/*.js"` of `package.json` is picked up from an ES module
+project, that the platform CORS layer passes `Access-Control-Expose-Headers` through (if not, see "Known risk" under
+CORS), and that Flex Consumption accepts the Node.js 24 runtime.
