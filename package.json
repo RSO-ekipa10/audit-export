@@ -14,7 +14,8 @@
     "test": "vitest run",
     "build": "tsc -p tsconfig.build.json",
     "start": "npm run build && func start",
-    "local": "npm run build && node scripts/local-host.mjs"
+    "local": "npm run build && node scripts/local-host.mjs",
+    "load": "node scripts/load.mjs"
   },
   "dependencies": {
     "@azure/functions": "4.17.0",
@@ -26,6 +27,7 @@
     "@vitest/coverage-v8": "5.1.0",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
+    "autocannon": "8.0.0",
     "eslint": "10.14.0",
     "typescript": "6.0.3",
     "typescript-eslint": "8.72.1",
