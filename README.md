@@ -45,6 +45,17 @@ other parameter is refused with `400`**, `limit` and `cursor` included: the func
 and a typo must never become an export of the wrong rows. The answer names every field at fault and is an RFC 9457
 problem (`application/problem+json`, type `urn:chance:problem:<code>`).
 
+### Output
+
+- **CSV** (RFC 4180): a header row, then one record per entry; the columns are `seq, eventId, eventType, source,
+  subject, actor, occurredAt, recordedAt, correlationId, causationId, prevHash, hash, payload`; CRLF line ends; UTF-8,
+  by default with a byte order mark (`EXPORT_CSV_BOM`), so that spreadsheets read non-ASCII text correctly. `payload`
+  is JSON text in one column. A cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets an apostrophe
+  in front (formula injection).
+- **JSON Lines**: one entry per line with every field the audit service sent.
+- The order is the audit service's: newest first (`seq` descending). With the hash columns a reader can check the chain
+  of the exported rows (see `contracts/README.md` of the audit service).
+
 ## Resilience on the call to the audit service
 
 The same pattern as in the services, built with cockatiel:
