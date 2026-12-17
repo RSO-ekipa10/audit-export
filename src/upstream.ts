@@ -1,5 +1,6 @@
 import { ConsecutiveBreaker, DelegateBackoff, TimeoutStrategy, circuitBreaker, handleWhen, retry, timeout, wrap } from "cockatiel";
 import type { IRetryBackoffContext } from "cockatiel";
+import type { Config } from "./config.js";
 import type { FieldError } from "./problems.js";
 import type { Filter } from "./query.js";
 
@@ -92,6 +93,17 @@ export interface UpstreamOptions {
   fetchFn?: typeof fetch;
   random?: () => number;
 }
+
+/** The options the app settings ask for. */
+export const upstreamOptionsOf = (config: Config): UpstreamOptions => ({
+  baseUrl: config.auditApiBaseUrl,
+  pageTimeoutMs: config.pageTimeoutMs,
+  retries: config.retries,
+  retryBaseMs: config.retryBaseMs,
+  retryMaxMs: config.retryMaxMs,
+  breakerThreshold: config.breakerThreshold,
+  breakerResetMs: config.breakerResetMs,
+});
 
 /** Share of a backoff wait that is added at random, so retries of many exports do not arrive together. */
 const JITTER = 0.25;

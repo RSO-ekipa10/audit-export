@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ConfigError, MAX_DEADLINE_MS, loadConfig } from "../src/config.js";
 
@@ -30,9 +31,14 @@ describe("loadConfig", () => {
     });
   });
 
-  it("keeps the default deadline below the platform's 230 seconds and the function timeout of host.json", () => {
-    expect(loadConfig(base).deadlineMs).toBeLessThan(225_000);
-    expect(MAX_DEADLINE_MS).toBeLessThan(230_000);
+  it("keeps every deadline below the function timeout of host.json, and that below the platform's 230 seconds", () => {
+    const host = JSON.parse(readFileSync(new URL("../host.json", import.meta.url), "utf8")) as { functionTimeout: string };
+    const [hours = 0, minutes = 0, seconds = 0] = host.functionTimeout.split(":").map(Number);
+    const functionTimeoutMs = ((hours * 60 + minutes) * 60 + seconds) * 1000;
+
+    expect(loadConfig(base).deadlineMs).toBeLessThan(MAX_DEADLINE_MS);
+    expect(MAX_DEADLINE_MS).toBeLessThan(functionTimeoutMs);
+    expect(functionTimeoutMs).toBeLessThan(230_000);
   });
 
   it("reads every setting", () => {

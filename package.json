@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "main": "dist/functions/*.js",
   "engines": {
     "node": ">=24"
   },
@@ -11,9 +12,11 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json",
+    "start": "npm run build && func start"
   },
   "dependencies": {
+    "@azure/functions": "4.17.0",
     "cockatiel": "4.0.0"
   },
   "devDependencies": {

@@ -35,7 +35,7 @@ export class ConfigError extends Error {
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** Longest deadline that stays below the 230 seconds after which the platform cuts an HTTP request. */
+/** Longest deadline: below the function timeout of host.json (225 s), itself below the 230 s at which the platform cuts an HTTP request. */
 export const MAX_DEADLINE_MS = 220_000;
 
 export function loadConfig(env: Env): Config {

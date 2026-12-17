@@ -1,0 +1,15 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "FUNCTIONS_WORKER_RUNTIME": "node",
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "AUDIT_API_BASE_URL": "http://localhost:8080",
+    "EXPORT_MAX_ROWS": "50000",
+    "EXPORT_DEADLINE_MS": "180000",
+    "AUTH_TENANT_CLAIM": "organization"
+  },
+  "Host": {
+    "LocalHttpPort": 7071,
+    "CORS": "http://localhost:5173"
+  }
+}
