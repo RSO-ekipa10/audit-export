@@ -19,6 +19,7 @@ describe("loadConfig", () => {
       auditApiBaseUrl: "https://gateway.example",
       maxRows: 50_000,
       pageSize: 100,
+      concurrency: 10,
       deadlineMs: 180_000,
       pageTimeoutMs: 15_000,
       retries: 2,
@@ -47,6 +48,7 @@ describe("loadConfig", () => {
       AUDIT_API_BASE_URL: "http://localhost:8080/gw/",
       EXPORT_MAX_ROWS: "10",
       EXPORT_PAGE_SIZE: "5",
+      EXPORT_CONCURRENCY: "4",
       EXPORT_DEADLINE_MS: "1000",
       UPSTREAM_PAGE_TIMEOUT_MS: "200",
       UPSTREAM_RETRIES: "0",
@@ -61,6 +63,7 @@ describe("loadConfig", () => {
       auditApiBaseUrl: "http://localhost:8080/gw",
       maxRows: 10,
       pageSize: 5,
+      concurrency: 4,
       deadlineMs: 1000,
       pageTimeoutMs: 200,
       retries: 0,
@@ -78,16 +81,18 @@ describe("loadConfig", () => {
       AUDIT_API_BASE_URL: "ftp://x",
       EXPORT_MAX_ROWS: "0",
       EXPORT_PAGE_SIZE: "101",
+      EXPORT_CONCURRENCY: "0",
       EXPORT_DEADLINE_MS: String(MAX_DEADLINE_MS + 1),
       UPSTREAM_RETRIES: "-1",
       UPSTREAM_BREAKER_THRESHOLD: "many",
       EXPORT_CSV_BOM: "yes",
     });
-    expect(found).toHaveLength(7);
+    expect(found).toHaveLength(8);
     expect(found.map((text) => text.split(" ")[0])).toEqual([
       "AUDIT_API_BASE_URL",
       "EXPORT_MAX_ROWS",
       "EXPORT_PAGE_SIZE",
+      "EXPORT_CONCURRENCY",
       "EXPORT_DEADLINE_MS",
       "UPSTREAM_RETRIES",
       "UPSTREAM_BREAKER_THRESHOLD",

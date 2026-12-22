@@ -61,7 +61,7 @@ otherwise the function makes one. It goes to the audit service with every page a
 | `403`, `404` | The audit service's own answer, passed on with its code: no `tenant-admin` role or no tenant; nothing at the address |
 | `500` | Something unexpected broke (`internal_error`); the answer says no more than that |
 | `502` | The audit service cannot be reached, does not answer in time, failed (`502`, `504`), answered something unexpected or a page that does not match its contract |
-| `503` | The audit service is not available or not yet ready for the tenant (`upstream_unavailable`), busy (`upstream_busy`), or the circuit breaker is open (`upstream_circuit_open`); `Retry-After` says when to come back, where that is known |
+| `503` | The audit service is not available or not yet ready for the tenant (`upstream_unavailable`), busy (`upstream_busy`), or the circuit breaker is open (`upstream_circuit_open`); or the instance already runs `EXPORT_CONCURRENCY` exports (`overloaded`). `Retry-After` says when to come back, where that is known |
 | `504` | The export did not finish within its deadline (`export_deadline_exceeded`); narrow it with `from`, `to` or `type` |
 
 ### A file never looks complete when it is not
@@ -102,6 +102,10 @@ expects. Therefore:
 
 The same pattern as in the services, built with cockatiel:
 
+- A **limit on exports at once** per instance (`EXPORT_CONCURRENCY`, 10). An export has one page request open at a time
+  and holds its rows in memory, so the limit bounds the calls to the audit service and the memory. One more is refused
+  at once with `503 overloaded` and `Retry-After`, after its token and query were looked at and before the audit service
+  is asked. A refusal says nothing about the audit service, so it does not count for the circuit breaker.
 - A **timeout per page** (`UPSTREAM_PAGE_TIMEOUT_MS`).
 - A **retry with exponential backoff** (`UPSTREAM_RETRIES`, from `UPSTREAM_RETRY_BASE_MS` up to
   `UPSTREAM_RETRY_MAX_MS`, plus up to 25 % jitter), only where a repeat can help: a network error, a page timeout and
@@ -129,6 +133,7 @@ The same pattern as in the services, built with cockatiel:
 | `AUDIT_API_BASE_URL` | (required) | Public address of the gateway, for example `https://gateway.example` |
 | `EXPORT_MAX_ROWS` | `50000` | Row cap (1 to 1 000 000) |
 | `EXPORT_PAGE_SIZE` | `100` | Entries per upstream page (the contract allows 1 to 100) |
+| `EXPORT_CONCURRENCY` | `10` | Exports at once on one instance (1 to 100); keep the platform's HTTP concurrency at or below it (see "Monitoring and scaling") |
 | `EXPORT_DEADLINE_MS` | `180000` | Overall deadline, at most 220 000 |
 | `UPSTREAM_PAGE_TIMEOUT_MS` | `15000` | Timeout of one upstream page |
 | `UPSTREAM_RETRIES` | `2` | Retries after the first try of a page (0 to 5) |
@@ -169,12 +174,15 @@ is dropped, a browser cannot read `X-Export-Truncated`, `X-Export-Rows` or `Cont
   duration, the names of the filters, the correlation id; never a token, a filter value or an entry), so the
   correlation id a user sees in the web UI finds the same export in the logs of the audit service.
 - **What to watch under load**: the duration and the failures of the requests, the number of instances, the share of
-  `502` and `503`, and the pauses of the circuit breaker (`upstream_circuit_open`).
+  `502` and `503`, the pauses of the circuit breaker (`upstream_circuit_open`) and the exports refused because too many
+  were under way (`overloaded`).
 - **What to adjust** on Flex Consumption: the **maximum instance count** (the ceiling for instances added on demand;
   the plan allows up to 1 000), the **instance memory** (512, 2 048 or 4 096 MB; 2 048 by default), and the **HTTP
   concurrency** per instance (the default follows the instance size: 4 at 512 MB, 16 at 2 048 MB, 32 at 4 096 MB; a
   lower concurrency means more instances for the same load). An export holds its file in memory, so the concurrency
-  times the largest file has to fit the instance memory.
+  times the largest file has to fit the instance memory. Keep the HTTP concurrency at or below `EXPORT_CONCURRENCY`:
+  then the platform adds an instance before the function has to refuse an export. The default of 16 at 2 048 MB is above
+  it, so block 5 below sets 8.
 - **The load**: `scripts/load.mjs` (autocannon 8.0.0, pinned) sends concurrent exports with one tenant admin's token
   and prints the answers by status, the latency (p50, p97.5, p99, max), the data volume and the errors. It ends with
   exit code 1 on an error, a timeout or an answer outside `2xx`. Its settings are environment variables, so the token

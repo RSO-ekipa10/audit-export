@@ -124,6 +124,18 @@ describe("the Functions adapter", () => {
     expect((await handler(get(), invocation().context)).status).toBe(200);
   });
 
+  it("keeps one limit for the process, so it counts the exports of all requests", async () => {
+    const { audit } = setup({ entries: 1 });
+    const handler = createHandler({ env: { ...env, EXPORT_CONCURRENCY: "1" }, fetchFn: audit.fetch });
+
+    const [first, second] = await Promise.all([handler(get(), invocation().context), handler(get(), invocation().context)]);
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(503);
+    expect(JSON.parse(bodyOf(second))).toMatchObject({ code: "overloaded" });
+    expect((await handler(get(), invocation().context)).status).toBe(200);
+  });
+
   it("keeps one upstream client for the process, so the circuit breaker spans requests", async () => {
     const { audit } = setup({ entries: 1 });
     const { context, logged } = invocation();

@@ -184,7 +184,7 @@ describe("a log that cannot be read to its end", () => {
   });
 
   it("ends when the export's signal aborts, even while a page hangs", async () => {
-    const t = setup({ entries: 250, config: { pageTimeoutMs: 5000 } });
+    const t = setup({ entries: 250, config: { pageTimeoutMs: 60_000 } });
     t.audit.respondWith(pass, hang);
     const deadline = new AbortController();
     setTimeout(() => deadline.abort(), 30);

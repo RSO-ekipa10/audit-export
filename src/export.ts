@@ -1,4 +1,5 @@
-import { isBrokenCircuitError } from "cockatiel";
+import { bulkhead, isBrokenCircuitError, isBulkheadRejectedError } from "cockatiel";
+import type { IPolicy } from "cockatiel";
 import type { Config } from "./config.js";
 import { correlationIdOf } from "./correlation.js";
 import { writeCsv } from "./csv.js";
@@ -34,10 +35,21 @@ export interface ExportRequest {
 export interface ExportDeps {
   config: Config;
   source: PageSource;
+  /** Shared by all exports of the instance. */
+  limit: IPolicy;
   logger: Logger;
   now?: () => Date;
   newId?: () => string;
 }
+
+/**
+ * Every export holds its whole file in memory and asks audit for one page at a time, so this limits both. Nobody waits
+ * for a place: exports take seconds to minutes, and a waiting caller would run into the deadline.
+ */
+export const exportLimit = (config: Config): IPolicy => bulkhead(config.concurrency, 0);
+
+/** How long a caller refused for want of a place is asked to wait. */
+const PLACE_RETRY_MS = 10_000;
 
 const FILES: Record<ExportFormat, { contentType: string; write(entries: readonly AuditEntry[], config: Config): string }> = {
   csv: { contentType: "text/csv; charset=utf-8", write: (entries, config) => writeCsv(entries, { bom: config.csvBom }) },
@@ -88,6 +100,9 @@ function outage({ reason, status, retryAfterMs, organizationScoped }: UpstreamTr
 /** Whatever ended an export, as a problem. `deadlinePassed` wins over the error the abort happened to surface as. */
 function toProblem(error: unknown, config: Config, deadlinePassed: boolean): ExportProblem {
   if (error instanceof ExportProblem) return error;
+  if (isBulkheadRejectedError(error)) {
+    return new ExportProblem(503, "overloaded", "Too many exports are under way; try again shortly", [], retryAfter(PLACE_RETRY_MS));
+  }
   if (deadlinePassed) {
     const seconds = Math.round(config.deadlineMs / 1000);
     return new ExportProblem(504, "export_deadline_exceeded", `The export did not finish within ${seconds} seconds. Narrow it with from, to or type.`);
@@ -115,24 +130,27 @@ export async function handleExport(request: ExportRequest, deps: ExportDeps): Pr
     const token = bearerToken(request.authorization);
     const query = parseExportQuery(request.query);
 
-    const { entries, truncated, pages } = await collectEntries(
-      deps.source,
-      {
-        filters: query.filters,
-        maxRows: config.maxRows,
-        pageSize: config.pageSize,
-        authorization: `Bearer ${token}`,
-        correlationId,
-        deadlineAt: startedAt + config.deadlineMs,
-      },
-      deadline,
-    );
+    // The place is kept until the file is written, which holds the rows a second time.
+    const { entries, truncated, pages, file, body } = await deps.limit.execute(async () => {
+      const collected = await collectEntries(
+        deps.source,
+        {
+          filters: query.filters,
+          maxRows: config.maxRows,
+          pageSize: config.pageSize,
+          authorization: `Bearer ${token}`,
+          correlationId,
+          deadlineAt: startedAt + config.deadlineMs,
+        },
+        deadline,
+      );
+      const file = FILES[query.format];
+      return { ...collected, file, body: file.write(collected.entries, config) };
+    });
 
     // Read only now: the audit service has accepted this token, so its organization is one the caller may read.
     const alias = tenantAliasOf(token, config.tenantClaim);
     const fileName = exportFileName(alias, deps.now?.() ?? new Date(), query.format, truncated);
-    const file = FILES[query.format];
-    const body = file.write(entries, config);
 
     logger.info("Audit export finished", {
       correlationId,

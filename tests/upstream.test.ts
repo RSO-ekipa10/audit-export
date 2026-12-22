@@ -174,7 +174,7 @@ describe("an outage", () => {
   });
 
   it("is tried again when a page does not answer in time, and the request that hangs is cancelled", async () => {
-    const t = setup({ entries: 2, config: { pageTimeoutMs: 20 } });
+    const t = setup({ entries: 2, config: { pageTimeoutMs: 300 } });
     t.audit.respondWith(hang);
     expect((await t.client.fetchPage(page(), untilTestEnds())).items).toHaveLength(2);
     expect(t.audit.calls).toHaveLength(2);
@@ -504,6 +504,18 @@ describe("the entries of a page", () => {
 });
 
 describe("a caller that gives up", () => {
+  it("is not worth another try, even when the last answer was an outage", async () => {
+    const t = setup({ entries: 1 });
+    const caller = new AbortController();
+    t.audit.respondWith((call) => {
+      caller.abort();
+      return unavailable(call);
+    });
+
+    expect(await failure(t.client.fetchPage(page(), caller.signal))).toBeInstanceOf(UpstreamTransient);
+    expect(t.audit.calls).toHaveLength(1);
+  });
+
   it("ends the request at once; nothing is tried again and the audit service is not blamed", async () => {
     const t = setup();
     t.audit.respondWith(hang);

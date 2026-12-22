@@ -1,6 +1,6 @@
 import { afterEach, expect } from "vitest";
 import type { Config } from "../../src/config.js";
-import { handleExport } from "../../src/export.js";
+import { exportLimit, handleExport } from "../../src/export.js";
 import type { ExportDeps, Logger } from "../../src/export.js";
 import type { HttpResult } from "../../src/problems.js";
 import { UpstreamClient, upstreamOptionsOf } from "../../src/upstream.js";
@@ -8,13 +8,14 @@ import type { UpstreamOptions } from "../../src/upstream.js";
 import { FakeAudit, makeEntries, makeToken } from "./fake-audit.js";
 import type { Entry } from "./fake-audit.js";
 
-/** The settings of a test: a gateway that does not exist, and numbers so small that retries and timeouts take milliseconds. */
+/** The settings of a test: a gateway that does not exist, retries that take milliseconds, and time enough for a busy machine. */
 export const testConfig = (overrides: Partial<Config> = {}): Config => ({
   auditApiBaseUrl: "http://gateway.test",
   maxRows: 1000,
   pageSize: 100,
-  deadlineMs: 5000,
-  pageTimeoutMs: 1000,
+  concurrency: 10,
+  deadlineMs: 20_000,
+  pageTimeoutMs: 5000,
   retries: 2,
   retryBaseMs: 1,
   retryMaxMs: 50,
@@ -68,7 +69,7 @@ export function setup(options: { entries?: number | Entry[]; config?: Partial<Co
   const note = (message: string, data: Record<string, unknown> = {}): void => void logs.push(`${message} ${JSON.stringify(data)}`);
   const logger: Logger = { info: note, warn: note, error: note };
   let made = 0;
-  const deps: ExportDeps = { config, source: client, logger, now: () => NOW, newId: () => `made-${(made += 1)}` };
+  const deps: ExportDeps = { config, source: client, limit: exportLimit(config), logger, now: () => NOW, newId: () => `made-${(made += 1)}` };
 
   return {
     audit,

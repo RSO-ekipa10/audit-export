@@ -17,7 +17,7 @@ export interface Call {
 }
 
 /** What happens to one call: a Response, a throw, or undefined to answer the way the service would. */
-export type Responder = (call: Call) => Response | Promise<Response> | undefined;
+export type Responder = (call: Call) => Response | undefined | Promise<Response | undefined>;
 
 const PATH = "/v1/audit";
 const GENESIS_HASH = "0".repeat(64);

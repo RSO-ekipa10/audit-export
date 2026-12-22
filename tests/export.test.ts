@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CSV_COLUMNS, UTF8_BOM } from "../src/csv.js";
 import { handleExport } from "../src/export.js";
 import type { Config } from "../src/config.js";
@@ -286,6 +286,51 @@ describe("an audit service that cannot be used", () => {
   });
 });
 
+describe("the limit on exports at once", () => {
+  /** Two places, both taken by exports whose first page is held back; `release` answers those pages as usual. */
+  async function full() {
+    const t = setup({ entries: 3, config: { retries: 0, concurrency: 2, breakerThreshold: 1 } });
+    let release: () => void = () => undefined;
+    const released = new Promise<undefined>((resolve) => (release = () => resolve(undefined)));
+    t.audit.respondWith(() => released, () => released);
+    const running = [t.run(), t.run()];
+    await vi.waitFor(() => expect(t.audit.calls).toHaveLength(2));
+    return { ...t, running, release };
+  }
+
+  it("refuses one more at once: a 503 with Retry-After, without asking the audit service", async () => {
+    const t = await full();
+    const refused = await t.run();
+
+    expect(refused.status).toBe(503);
+    expect(refused.headers["retry-after"]).toBe("10");
+    expect(problemOf(refused)).toMatchObject({ code: "overloaded" });
+    expect(t.audit.calls).toHaveLength(2);
+
+    // The two go on, the refusal has not opened the circuit, and their places come back.
+    t.release();
+    expect((await Promise.all(t.running)).map((result) => result.status)).toEqual([200, 200]);
+    expect((await Promise.all([t.run(), t.run()])).map((result) => result.status)).toEqual([200, 200]);
+  });
+
+  it("still tells a caller what is wrong with the request, which takes no place", async () => {
+    const t = await full();
+    expect((await t.run("", { authorization: null })).status).toBe(401);
+    expect((await t.run("format=xml")).status).toBe(400);
+    t.release();
+    await Promise.all(t.running);
+  });
+
+  it("gives the place of a failed export back, and that of one that ran into its deadline", async () => {
+    const t = setup({ entries: 3, config: { retries: 0, concurrency: 1, deadlineMs: 1000, pageTimeoutMs: 60_000 } });
+    t.audit.respondWith(problem(403, "forbidden"), hang);
+
+    expect((await t.run()).status).toBe(403);
+    expect((await t.run()).status).toBe(504);
+    expect((await t.run()).status).toBe(200);
+  });
+});
+
 describe("an export that cannot be finished", () => {
   it("is never half a file: a failure on a later page is a problem, not a 200", async () => {
     const t = setup({ entries: 250, config: { retries: 0 } });
@@ -300,7 +345,7 @@ describe("an export that cannot be finished", () => {
   });
 
   it("is a 504 when the deadline passes, with a hint how to make the export smaller", async () => {
-    const t = setup({ entries: 250, config: { deadlineMs: 40, pageTimeoutMs: 5000 } });
+    const t = setup({ entries: 250, config: { deadlineMs: 40, pageTimeoutMs: 60_000 } });
     t.audit.respondWith(pass, hang);
     const result = await t.run();
 
