@@ -216,8 +216,9 @@ paths:
         '503':
           description: |
             Ask again later. The code says why: `upstream_unavailable` (the audit service answered `503`, for example
-            while the tenant has no log yet), `upstream_busy` (it answered `429`) or `upstream_circuit_open` (it failed
-            repeatedly, and the function leaves it alone for a while).
+            while the tenant has no log yet), `upstream_busy` (it answered `429`), `upstream_circuit_open` (it failed
+            repeatedly, and the function leaves it alone for a while) or `overloaded` (the function already runs as many
+            exports as it takes; the audit service was not asked).
           headers:
             Retry-After:
               $ref: '#/components/headers/RetryAfter'
@@ -277,7 +278,7 @@ components:
         type: string
         enum: ['Content-Disposition, X-Correlation-Id, X-Export-Rows, X-Export-Truncated, Retry-After']
     RetryAfter:
-      description: Seconds to wait before asking again; set when the audit service named a wait or the circuit is open
+      description: Seconds to wait before asking again; set when the audit service named a wait, the circuit is open or too many exports run
       required: false
       schema:
         type: integer

@@ -8,6 +8,8 @@ export interface Config {
   maxRows: number;
   /** Entries asked for per upstream page, 1 to 100 as the contract allows (EXPORT_PAGE_SIZE). */
   pageSize: number;
+  /** Exports under way at once on one instance; one more is refused (EXPORT_CONCURRENCY). */
+  concurrency: number;
   /** Deadline of a whole export; stays below the function timeout of host.json (EXPORT_DEADLINE_MS). */
   deadlineMs: number;
   /** Timeout of one upstream page request (UPSTREAM_PAGE_TIMEOUT_MS). */
@@ -83,6 +85,7 @@ export function loadConfig(env: Env): Config {
     auditApiBaseUrl: baseUrl,
     maxRows: integer("EXPORT_MAX_ROWS", 50_000, 1, 1_000_000),
     pageSize: integer("EXPORT_PAGE_SIZE", 100, 1, 100),
+    concurrency: integer("EXPORT_CONCURRENCY", 10, 1, 100),
     deadlineMs: integer("EXPORT_DEADLINE_MS", 180_000, 1, MAX_DEADLINE_MS),
     pageTimeoutMs: integer("UPSTREAM_PAGE_TIMEOUT_MS", 15_000, 1, 120_000),
     retries: integer("UPSTREAM_RETRIES", 2, 0, 5),

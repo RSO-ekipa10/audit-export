@@ -1,7 +1,7 @@
 import type { HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 import { ConfigError, loadConfig } from "./config.js";
 import { correlationIdOf } from "./correlation.js";
-import { handleExport } from "./export.js";
+import { exportLimit, handleExport } from "./export.js";
 import type { ExportDeps, Logger } from "./export.js";
 import { ExportProblem, problemResult } from "./problems.js";
 import { UpstreamClient, upstreamOptionsOf } from "./upstream.js";
@@ -20,13 +20,14 @@ export interface HandlerOptions {
 export type ExportHandler = (request: HttpRequest, context: InvocationContext) => Promise<HttpResponseInit>;
 
 export function createHandler(options: HandlerOptions = {}): ExportHandler {
-  // Made on the first request and kept as long as the process lives: the settings, and the one upstream client whose
-  // circuit breaker all exports on this instance share. Wrong settings are read again on the next request.
-  let ready: Pick<ExportDeps, "config" | "source"> | undefined;
+  // Made on the first request and kept as long as the process lives: the settings, and what all exports on this instance
+  // share, the limit on how many run at once and the one upstream client with its circuit breaker. Wrong settings are
+  // read again on the next request.
+  let ready: Pick<ExportDeps, "config" | "source" | "limit"> | undefined;
 
-  const prepare = (): Pick<ExportDeps, "config" | "source"> => {
+  const prepare = (): Pick<ExportDeps, "config" | "source" | "limit"> => {
     const config = loadConfig(options.env ?? process.env);
-    return { config, source: new UpstreamClient({ ...upstreamOptionsOf(config), fetchFn: options.fetchFn }) };
+    return { config, source: new UpstreamClient({ ...upstreamOptionsOf(config), fetchFn: options.fetchFn }), limit: exportLimit(config) };
   };
 
   return async (request, context) => {
