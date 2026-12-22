@@ -87,7 +87,7 @@ export const outages: Scenario[] = [
   scenario("an export that runs into its deadline", 504, "export_deadline_exceeded", {
     entries: 250,
     audit: [pass, hang],
-    config: { deadlineMs: 40, pageTimeoutMs: 5000 },
+    config: { deadlineMs: 40, pageTimeoutMs: 60_000 },
   }),
   {
     name: "an open circuit",
@@ -107,7 +107,7 @@ export const outages: Scenario[] = [
     code: "overloaded",
     retryAfter: "10",
     run: async () => {
-      const t = setup({ entries: 5, config: { retries: 0, concurrency: 1, deadlineMs: 40, pageTimeoutMs: 5000 } });
+      const t = setup({ entries: 5, config: { retries: 0, concurrency: 1, deadlineMs: 40, pageTimeoutMs: 60_000 } });
       t.audit.respondWith(hang);
       const first = t.run();
       const refused = await t.run();

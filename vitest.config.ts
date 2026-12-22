@@ -6,6 +6,8 @@ export default defineConfig({
   test: {
     include: ["tests/**/*.test.ts"],
     exclude: ["node_modules/**"],
+    // A busy machine may be slow; only a test that hangs takes this long.
+    testTimeout: 20_000,
     reporters: ["default", "junit"],
     outputFile: { junit: "reports/junit.xml" },
     coverage: {

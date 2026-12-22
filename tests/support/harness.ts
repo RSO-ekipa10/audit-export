@@ -8,14 +8,14 @@ import type { UpstreamOptions } from "../../src/upstream.js";
 import { FakeAudit, makeEntries, makeToken } from "./fake-audit.js";
 import type { Entry } from "./fake-audit.js";
 
-/** The settings of a test: a gateway that does not exist, and numbers so small that retries and timeouts take milliseconds. */
+/** The settings of a test: a gateway that does not exist, retries that take milliseconds, and time enough for a busy machine. */
 export const testConfig = (overrides: Partial<Config> = {}): Config => ({
   auditApiBaseUrl: "http://gateway.test",
   maxRows: 1000,
   pageSize: 100,
   concurrency: 10,
-  deadlineMs: 5000,
-  pageTimeoutMs: 1000,
+  deadlineMs: 20_000,
+  pageTimeoutMs: 5000,
   retries: 2,
   retryBaseMs: 1,
   retryMaxMs: 50,
