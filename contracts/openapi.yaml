@@ -137,10 +137,17 @@ paths:
                   then one record per entry with the columns `seq, eventId, eventType, source, subject, actor,
                   occurredAt, recordedAt, correlationId, causationId, prevHash, hash, payload`; `payload` is JSON
                   text. A cell that a spreadsheet would run as a formula starts with an apostrophe.
+              example: |
+                seq,eventId,eventType,source,subject,actor,occurredAt,recordedAt,correlationId,causationId,prevHash,hash,payload
+                4,01a313b4-0678-7b86-acce-894a329ea463,si.chance.payments.DepositSucceeded.v1,/chance/payments,01a313b1-8ca0-7f82-b9de-4cbbb6f56086,8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968,2027-01-14T10:17:42.264Z,2027-01-14T10:17:43.018Z,6a39ab67-45c5-4fe4-a502-e7faa5d2b1a0,evt_I7qBWRPG5UqQGNsuN6QFYX48,e5de43ff49f57d05ea60697971b4c48309cb72b932416acf71d73154207bd9d3,270abaf01e693f59dc14209b6bd18e5c475920cdab355ac48c4a2833040a8346,"{""depositId"":""01a313b1-8ca0-7f82-b9de-4cbbb6f56086"",""tenantId"":""0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11"",""userId"":""8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968"",""amount"":2500,""succeededAt"":""2027-01-14T10:17:42.264Z""}"
+                3,01a30fd9-5b80-786d-9abf-1a137f98fc28,si.chance.tenants.MemberJoined.v1,/chance/tenants,8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968,8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968,2027-01-13T16:20:00.000Z,2027-01-13T16:20:00.737Z,359e0e13-e7b1-4e31-afb7-78e31b82768d,01a30fd9-5b80-7442-a978-220ef2fd95c3,0ae6e9e64bdaa4d7629eac4cb2f1e7013ce4aa95e3d2f5ac0b7f3d521826a244,e5de43ff49f57d05ea60697971b4c48309cb72b932416acf71d73154207bd9d3,"{""tenantId"":""0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11"",""userId"":""8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968"",""role"":""trader"",""joinedAt"":""2027-01-13T16:20:00.000Z"",""via"":""invite""}"
             application/x-ndjson:
               schema:
                 type: string
                 description: One entry per line, each an `AuditEntry` of the audit service with every field it sent
+              example: |
+                {"seq":4,"eventId":"01a313b4-0678-7b86-acce-894a329ea463","eventType":"si.chance.payments.DepositSucceeded.v1","source":"/chance/payments","subject":"01a313b1-8ca0-7f82-b9de-4cbbb6f56086","actor":"8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968","occurredAt":"2027-01-14T10:17:42.264Z","recordedAt":"2027-01-14T10:17:43.018Z","correlationId":"6a39ab67-45c5-4fe4-a502-e7faa5d2b1a0","causationId":"evt_I7qBWRPG5UqQGNsuN6QFYX48","payload":{"depositId":"01a313b1-8ca0-7f82-b9de-4cbbb6f56086","tenantId":"0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11","userId":"8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968","amount":2500,"succeededAt":"2027-01-14T10:17:42.264Z"},"prevHash":"e5de43ff49f57d05ea60697971b4c48309cb72b932416acf71d73154207bd9d3","hash":"270abaf01e693f59dc14209b6bd18e5c475920cdab355ac48c4a2833040a8346"}
+                {"seq":3,"eventId":"01a30fd9-5b80-786d-9abf-1a137f98fc28","eventType":"si.chance.tenants.MemberJoined.v1","source":"/chance/tenants","subject":"8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968","actor":"8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968","occurredAt":"2027-01-13T16:20:00.000Z","recordedAt":"2027-01-13T16:20:00.737Z","correlationId":"359e0e13-e7b1-4e31-afb7-78e31b82768d","causationId":"01a30fd9-5b80-7442-a978-220ef2fd95c3","payload":{"tenantId":"0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11","userId":"8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968","role":"trader","joinedAt":"2027-01-13T16:20:00.000Z","via":"invite"},"prevHash":"0ae6e9e64bdaa4d7629eac4cb2f1e7013ce4aa95e3d2f5ac0b7f3d521826a244","hash":"e5de43ff49f57d05ea60697971b4c48309cb72b932416acf71d73154207bd9d3"}
         '400':
           description: |
             A parameter that is not allowed; `errors` names every field at fault (code `validation_failed`). Also the
@@ -156,6 +163,16 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:validation-failed
+                title: Bad Request
+                status: 400
+                detail: 'The request is invalid: format must be csv or jsonl'
+                instance: /api/audit-export
+                code: validation_failed
+                errors:
+                  - field: format
+                    message: must be csv or jsonl
         '401':
           description: No bearer token (the audit service is not asked then), or one the audit service did not accept
           headers:
@@ -174,6 +191,13 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:unauthorized
+                title: Unauthorized
+                status: 401
+                detail: 'A bearer token is required: Authorization: Bearer <token>'
+                instance: /api/audit-export
+                code: unauthorized
         '403':
           $ref: '#/components/responses/PassedOn'
         '404':
@@ -193,6 +217,23 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                internal_error:
+                  value:
+                    type: urn:chance:problem:internal-error
+                    title: Internal Server Error
+                    status: 500
+                    detail: The export failed unexpectedly
+                    instance: /api/audit-export
+                    code: internal_error
+                misconfigured:
+                  value:
+                    type: urn:chance:problem:misconfigured
+                    title: Internal Server Error
+                    status: 500
+                    detail: The export is not configured
+                    instance: /api/audit-export
+                    code: misconfigured
         '502':
           description: |
             The audit service could not be used and the retries did not help. The code says why: `upstream_unreachable`
@@ -213,6 +254,47 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                upstream_unreachable:
+                  value:
+                    type: urn:chance:problem:upstream-unreachable
+                    title: Bad Gateway
+                    status: 502
+                    detail: The audit service could not be reached
+                    instance: /api/audit-export
+                    code: upstream_unreachable
+                upstream_timeout:
+                  value:
+                    type: urn:chance:problem:upstream-timeout
+                    title: Bad Gateway
+                    status: 502
+                    detail: The audit service did not answer in time
+                    instance: /api/audit-export
+                    code: upstream_timeout
+                upstream_failed:
+                  value:
+                    type: urn:chance:problem:upstream-failed
+                    title: Bad Gateway
+                    status: 502
+                    detail: The audit service failed (502)
+                    instance: /api/audit-export
+                    code: upstream_failed
+                upstream_unexpected_status:
+                  value:
+                    type: urn:chance:problem:upstream-unexpected-status
+                    title: Bad Gateway
+                    status: 502
+                    detail: The audit service answered 500, which the export cannot use
+                    instance: /api/audit-export
+                    code: upstream_unexpected_status
+                upstream_bad_response:
+                  value:
+                    type: urn:chance:problem:upstream-bad-response
+                    title: Bad Gateway
+                    status: 502
+                    detail: The audit service sent an answer that does not match its contract
+                    instance: /api/audit-export
+                    code: upstream_bad_response
         '503':
           description: |
             Ask again later. The code says why: `upstream_unavailable` (the audit service answered `503`, for example
@@ -232,6 +314,39 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                upstream_unavailable:
+                  value:
+                    type: urn:chance:problem:upstream-unavailable
+                    title: Service Unavailable
+                    status: 503
+                    detail: The audit service is not available right now; try again later
+                    instance: /api/audit-export
+                    code: upstream_unavailable
+                upstream_busy:
+                  value:
+                    type: urn:chance:problem:upstream-busy
+                    title: Service Unavailable
+                    status: 503
+                    detail: The audit service is busy; try again later
+                    instance: /api/audit-export
+                    code: upstream_busy
+                upstream_circuit_open:
+                  value:
+                    type: urn:chance:problem:upstream-circuit-open
+                    title: Service Unavailable
+                    status: 503
+                    detail: The audit service failed repeatedly; exports are paused for a short while
+                    instance: /api/audit-export
+                    code: upstream_circuit_open
+                overloaded:
+                  value:
+                    type: urn:chance:problem:overloaded
+                    title: Service Unavailable
+                    status: 503
+                    detail: Too many exports are under way; try again shortly
+                    instance: /api/audit-export
+                    code: overloaded
         '504':
           description: |
             The export did not finish within its deadline (code `export_deadline_exceeded`). Narrow it with `from`,
@@ -247,6 +362,13 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:export-deadline-exceeded
+                title: Gateway Timeout
+                status: 504
+                detail: The export did not finish within 180 seconds. Narrow it with from, to or type.
+                instance: /api/audit-export
+                code: export_deadline_exceeded
 
 components:
   securitySchemes:
@@ -300,6 +422,23 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          examples:
+            forbidden:
+              value:
+                type: urn:chance:problem:forbidden
+                title: Forbidden
+                status: 403
+                detail: The tenant-admin role is required
+                instance: /api/audit-export
+                code: forbidden
+            not_found:
+              value:
+                type: urn:chance:problem:not-found
+                title: Not Found
+                status: 404
+                detail: No such resource
+                instance: /api/audit-export
+                code: not_found
 
   schemas:
     FilterText:

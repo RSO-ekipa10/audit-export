@@ -1,8 +1,9 @@
+import { STATUS_CODES } from "node:http";
 import { describe, expect, it } from "vitest";
 import { EXPOSED_HEADERS, ExportProblem } from "../src/problems.js";
 import { EXPORT_PARAMETERS, parseExportQuery } from "../src/query.js";
-import { exportContract } from "./support/contracts.js";
-import { EXPORT_PATH, problemOf } from "./support/harness.js";
+import { auditContract, exportContract } from "./support/contracts.js";
+import { EXPORT_PATH, problemOf, setup } from "./support/harness.js";
 import { scenarios } from "./support/scenarios.js";
 
 // contracts/openapi.yaml is what a client of the endpoint reads. These tests keep the function equal to it: the query
@@ -86,6 +87,32 @@ describe("the contract of the endpoint", () => {
   it("describes every header the function lets a page of another origin read", () => {
     const described = new Set(Object.keys(operation.responses).flatMap((status) => exportContract.headers(EXPORT_PATH, "GET", Number(status))));
     for (const name of EXPOSED_HEADERS.toLowerCase().split(", ")) expect(described).toContain(name);
+  });
+});
+
+describe("the examples of the contract", () => {
+  const statuses = Object.keys(operation.responses).map(Number);
+
+  it("are the two files the function writes of the audit contract's own example", async () => {
+    const [page] = auditContract.examples("/v1/audit", "GET", 200)["application/json"] as [{ items: Record<string, unknown>[] }];
+    const files = exportContract.examples(EXPORT_PATH, "GET", 200);
+    const t = setup({ entries: page.items });
+
+    // A YAML block holds no carriage return; the file ends every record with CRLF.
+    expect(files["text/csv"]).toEqual([(await t.run("format=csv")).body.replaceAll("\r\n", "\n")]);
+    expect(files["application/x-ndjson"]).toEqual([(await t.run("format=jsonl")).body]);
+  });
+
+  it.each(statuses.filter((status) => status >= 400))("show every code of a %i, typed and titled as the function does", (status) => {
+    const problems = exportContract.examples(EXPORT_PATH, "GET", status)["application/problem+json"] as { status: number; code: string }[];
+    // 403 and 404 share one answer, so each shows the other's example too.
+    expect(problems.map((problem) => problem.status)).toContain(status);
+    for (const problem of problems) {
+      expect(exportContract.bodyErrors(EXPORT_PATH, "GET", status, problem), problem.code).toEqual([]);
+      expect(problem).toMatchObject({ type: `urn:chance:problem:${problem.code.replaceAll("_", "-")}`, title: STATUS_CODES[problem.status], instance: EXPORT_PATH });
+    }
+    const codes = scenarios.filter((scenario) => scenario.status === status).map((scenario) => scenario.code);
+    expect(problems.map((problem) => problem.code)).toEqual(expect.arrayContaining(codes));
   });
 });
 
