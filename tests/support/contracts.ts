@@ -26,6 +26,8 @@ export interface Contract {
    * its schema. Content-Type is left out; `mediaTypes` is about that one.
    */
   headerErrors(path: string, method: string, status: number, headers: Record<string, string>): string[];
+  /** The examples of that answer by media type; an empty list where the contract shows none. */
+  examples(path: string, method: string, status: number): Record<string, unknown[]>;
   /** What a body breaks in the schema of that answer. Empty when it fits, or when the answer has no body schema. */
   bodyErrors(path: string, method: string, status: number, body: unknown): string[];
 }
@@ -70,6 +72,11 @@ export function openContract(file: string): Contract {
     answers: (path, method, status) => answer(path, method, status) !== undefined,
     mediaTypes: (path, method, status) => Object.keys(answer(path, method, status)?.content ?? {}),
     headers: (path, method, status) => Object.keys(answer(path, method, status)?.headers ?? {}).map((name) => name.toLowerCase()),
+
+    examples(path, method, status) {
+      const shown = ({ example, examples }: any): unknown[] => (examples ? Object.values<any>(examples).map(({ value }) => value) : example === undefined ? [] : [example]);
+      return Object.fromEntries(Object.entries<any>(answer(path, method, status)?.content ?? {}).map(([type, media]) => [type, shown(media)]));
+    },
 
     queryErrors(path, method, query) {
       if (!operation(path, method)) return [`${method} ${path} is not in the contract`];
