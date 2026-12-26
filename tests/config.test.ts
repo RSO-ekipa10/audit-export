@@ -18,7 +18,7 @@ describe("loadConfig", () => {
     expect(loadConfig(base)).toEqual({
       auditApiBaseUrl: "https://gateway.example",
       maxRows: 50_000,
-      pageSize: 100,
+      pageSize: 500,
       concurrency: 10,
       deadlineMs: 180_000,
       pageTimeoutMs: 15_000,
@@ -80,7 +80,7 @@ describe("loadConfig", () => {
     const found = problems({
       AUDIT_API_BASE_URL: "ftp://x",
       EXPORT_MAX_ROWS: "0",
-      EXPORT_PAGE_SIZE: "101",
+      EXPORT_PAGE_SIZE: "501",
       EXPORT_CONCURRENCY: "0",
       EXPORT_DEADLINE_MS: String(MAX_DEADLINE_MS + 1),
       UPSTREAM_RETRIES: "-1",

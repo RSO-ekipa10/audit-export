@@ -99,12 +99,12 @@ describe("the fake audit service", () => {
     const audit = new FakeAudit(makeEntries(1), TOKEN);
     const client = new UpstreamClient(upstreamOptions(testConfig(), audit.fetch));
 
-    await client.fetchPage(page({ filters: [["tenant", "other"], ["from", "yesterday"]], limit: 101 }), untilTestEnds());
+    await client.fetchPage(page({ filters: [["tenant", "other"], ["from", "yesterday"]], limit: 501 }), untilTestEnds());
 
     expect(audit.violations).toEqual([
       expect.stringMatching(/^request: tenant: not a parameter/),
       expect.stringMatching(/^request: from: .*date-time/),
-      expect.stringMatching(/^request: limit: .*100/),
+      expect.stringMatching(/^request: limit: .*500/),
     ]);
   });
 });

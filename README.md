@@ -20,7 +20,7 @@ language is the one of the services (TypeScript on Node.js 24).
 
 ```
 web UI (browser)  --GET /api/audit-export?...   Authorization: Bearer <the admin's token>-->   function
-function          --GET /v1/audit?...&limit=100&cursor=...   same token, X-Correlation-Id-->   gateway --> audit
+function          --GET /v1/audit?...&limit=500&cursor=...   same token, X-Correlation-Id-->   gateway --> audit
 ```
 
 - The function **never sees a database**. It reads the audit service page by page through the gateway's public address
@@ -138,7 +138,7 @@ The same pattern as in the services, built with cockatiel:
 |---|---|---|
 | `AUDIT_API_BASE_URL` | (required) | Public address of the gateway, for example `https://gateway.example` |
 | `EXPORT_MAX_ROWS` | `50000` | Row cap (1 to 1 000 000) |
-| `EXPORT_PAGE_SIZE` | `100` | Entries per upstream page (the contract allows 1 to 100) |
+| `EXPORT_PAGE_SIZE` | `500` | Entries per upstream page (the contract allows 1 to 500). The way there and back takes longer than reading the entries, so the largest page is the fastest |
 | `EXPORT_CONCURRENCY` | `10` | Exports at once on one instance (1 to 100); keep the platform's HTTP concurrency at or below it (see "Monitoring and scaling") |
 | `EXPORT_DEADLINE_MS` | `180000` | Overall deadline, at most 220 000 |
 | `UPSTREAM_PAGE_TIMEOUT_MS` | `15000` | Timeout of one upstream page |
