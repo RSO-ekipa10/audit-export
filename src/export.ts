@@ -10,7 +10,7 @@ import { ExportProblem, commonHeaders, problemResult } from "./problems.js";
 import type { HttpResult } from "./problems.js";
 import { parseExportQuery } from "./query.js";
 import type { ExportFormat } from "./query.js";
-import { UpstreamBadResponse, UpstreamRejected, UpstreamTransient } from "./upstream.js";
+import { UpstreamBadResponse, UpstreamBusy, UpstreamRejected, UpstreamTransient } from "./upstream.js";
 import type { AuditEntry, PageSource } from "./upstream.js";
 
 // GET /api/audit-export from the request to the answer: the audit log of the caller's tenant as one file. The function
@@ -69,7 +69,7 @@ function bearerToken(header: string | null): string {
 const retryAfter = (ms: number | undefined): Record<string, string> => (ms === undefined ? {} : { "retry-after": String(Math.max(1, Math.ceil(ms / 1000))) });
 
 /** A final no of the audit service: the caller gets its status and its code, and nothing else it did not say itself. */
-function passedOn({ status, problem, retryAfterMs, wwwAuthenticate }: UpstreamRejected): ExportProblem {
+function passedOn({ status, problem, wwwAuthenticate }: UpstreamRejected): ExportProblem {
   const { code, detail, errors } = problem;
   switch (status) {
     case 400:
@@ -80,8 +80,6 @@ function passedOn({ status, problem, retryAfterMs, wwwAuthenticate }: UpstreamRe
       return new ExportProblem(403, code ?? "forbidden", detail ?? "This token may not read the audit log; the tenant-admin role is needed");
     case 404:
       return new ExportProblem(404, code ?? "not_found", detail ?? "The audit service found nothing at its address");
-    case 429:
-      return new ExportProblem(503, "upstream_busy", "The audit service is busy; try again later", [], retryAfter(retryAfterMs));
     default:
       return new ExportProblem(502, "upstream_unexpected_status", `The audit service answered ${status}, which the export cannot use`);
   }
@@ -109,6 +107,9 @@ function toProblem(error: unknown, config: Config, deadlinePassed: boolean): Exp
   }
   if (error instanceof UpstreamRejected) return passedOn(error);
   if (error instanceof UpstreamTransient) return outage(error);
+  if (error instanceof UpstreamBusy) {
+    return new ExportProblem(503, "upstream_busy", "The audit service is busy; try again later", [], retryAfter(error.retryAfterMs));
+  }
   if (error instanceof UpstreamBadResponse) {
     return new ExportProblem(502, "upstream_bad_response", "The audit service sent an answer that does not match its contract");
   }

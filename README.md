@@ -3,16 +3,17 @@
 The audit-log export of Chance as a serverless function (course requirement 16): a tenant admin downloads the audit
 log of their tenant as one CSV or JSON Lines file.
 
-> **Status: the proposed function, built locally, not deployed.** Which function to build is still open for the team,
-> so nothing here exists on Azure. The platform is the proposal of ADR-038 (Azure Functions, Flex Consumption,
-> TypeScript). Everything that would create or change an Azure resource is parked at the end of this file.
+Its place is outside the cluster, in the app `chance-audit-export` on the plan Flex Consumption of Azure Functions. Terraform in
+the repository [`infrastructure`](https://github.com/RSO-ekipa10/infrastructure) makes the app and what it needs
+(`envs/prod/functions.tf`), the repository [`deployments`](https://github.com/RSO-ekipa10/deployments) brings a commit of
+`main` there. See [Deployment](#deployment).
 
 ## Why this function, and why serverless
 
 The export is **read-only** (it changes nothing in Chance), **off the critical path** (trading and payments never
 wait for it), and **easy to put under load** for the "monitor and adjust capacity" part of requirement 16 (many admins
 exporting at once; a long file takes seconds). It also runs **outside the cluster**, so it costs the node nothing,
-and it scales to zero when nobody exports (Flex Consumption bills execution time, with a monthly free grant). The
+and it scales to zero when nobody exports (Flex Consumption bills the time an export takes, and nothing in between). The
 language is the one of the services (TypeScript on Node.js 24).
 
 ## How it works
@@ -114,6 +115,11 @@ The same pattern as in the services, built with cockatiel:
 - **A `503` about the caller's tenant alone** is asked once as well: `tenant_not_ready`, while the tenant's log does
   not exist yet (its creation event has not reached the audit service). The export answers it at once with
   `503 upstream_unavailable` and the audit service's `Retry-After`, instead of holding the instance through the wait.
+- **A `429` is a wait, not a failure.** The gateway takes 50 requests a second from one address in each of its two replicas, and
+  the exports of an instance share an address. A refused page waits a quarter of a second at first and two at most, or by
+  chance down to half of that, so that the exports do not come back together, and it goes on as long as the deadline
+  leaves room. It counts neither as a retry nor for the circuit breaker. Many exports at once therefore take longer, but
+  they end with a whole file.
 - **`Retry-After` is respected**: the next try waits at least that long. A wait longer than `UPSTREAM_RETRY_MAX_MS` is
   not waited for; the failure is reported, together with the `Retry-After`.
 - A **circuit breaker** shared by all exports of an instance: `UPSTREAM_BREAKER_THRESHOLD` outages in a row open it for
@@ -154,18 +160,11 @@ function itself sends `Access-Control-Expose-Headers`, so that a page can read `
 `X-Correlation-Id`, `X-Export-Rows`, `X-Export-Truncated` and `Retry-After`; none of them is a header a browser
 shows to a page of another origin by default.
 
-**Known risk.** Microsoft's App Service documentation warns that platform CORS and CORS code of one's own do not work
-together: the platform's takes precedence and one's own has no effect. Whether the CORS layer of a function app passes
-the function's `Access-Control-Expose-Headers` through is not checked here; it can only be seen on a deployed app. If it
-is dropped, a browser cannot read `X-Export-Truncated`, `X-Export-Rows` or `Content-Disposition`. Two things follow:
-
-- A page that calls the function must never take an unreadable `X-Export-Truncated` for "not cut". It can still save
-  the file, but it has to say that it could not confirm whether the file is complete.
-- To get the headers through, the team decides between (a) checking on the deployed app that the platform layer keeps
-  the function's headers, and (b) leaving the platform's list of allowed origins empty and answering CORS in the
-  function (an `OPTIONS` route and a setting with the exact origins; not built). The local host
-  (`scripts/local-host.mjs`) sends the function's own headers and the CORS headers together, so a local run cannot
-  show this problem either way.
+**Both at once.** Microsoft's App Service documentation warns that platform CORS and CORS code of one's own do not work
+together. The one header the function adds, `Access-Control-Expose-Headers`, does get through on Flex Consumption (looked at on
+the deployed app, from the page of the application). The workflow `function` of `deployments` warns in its summary should that
+end one day. A page still must never take an unreadable `X-Export-Truncated` for "not cut": it can save the file, but has to
+say that it could not confirm whether the file is complete.
 
 ## Monitoring and scaling for requirement 16
 
@@ -182,7 +181,7 @@ is dropped, a browser cannot read `X-Export-Truncated`, `X-Export-Rows` or `Cont
   lower concurrency means more instances for the same load). An export holds its file in memory, so the concurrency
   times the largest file has to fit the instance memory. Keep the HTTP concurrency at or below `EXPORT_CONCURRENCY`:
   then the platform adds an instance before the function has to refuse an export. The default of 16 at 2 048 MB is above
-  it, so block 5 below sets 8.
+  it, so Terraform sets 8 (`envs/prod/functions.tf` in `infrastructure`).
 - **The load**: `scripts/load.mjs` (autocannon 8.0.0, pinned) sends concurrent exports with one tenant admin's token
   and prints the answers by status, the latency (p50, p97.5, p99, max), the data volume and the errors. It ends with
   exit code 1 on an error, a timeout or an answer outside `2xx`. Its settings are environment variables, so the token
@@ -190,13 +189,22 @@ is dropped, a browser cannot read `X-Export-Truncated`, `X-Export-Rows` or `Cont
   `LOAD_CONNECTIONS` (default 4) and `LOAD_DURATION` in seconds (default 10), then `npm run load`. It **refuses a
   target that is not this machine** unless `LOAD_ALLOW_REMOTE=yes`, which only the team sets: every export of a
   deployed app is billed execution time and a read of the audit service.
-- **What was measured**: only a local run that shows the script works, not what Azure can carry. 5 s with 2
-  connections against the local host, behind it a stand-in for the audit service that answers one page of two entries:
-  10 196 requests, all `200`, p50 below 1 ms, p99 4 ms.
-- **The load test, once deployed**: start with a low ceiling (`--maximum-instance-count 2`) and the default concurrency,
-  run the load with a large tenant, and watch the duration, the failures, the instance count and the `503`s of the
-  circuit breaker in Application Insights. Then raise the ceiling or the instance memory, or lower the HTTP
-  concurrency, with `az functionapp scale config set` (parked below), and run the same load again.
+- **One export on Azure** (26 December 2026, 2 048 MB, at most five instances, the audit service with one Pod): the whole log
+  of a tenant, 18 781 entries in 188 pages, took 6.5 s, 2 001 entries in 20 pages 0.9 s, 26 entries 0.3 s.
+- **Eight at once for 30 s on Azure**, before a page waited for its turn:
+
+  | Export | Whole files | `503 upstream_busy` | p50 | p99 |
+  |---|---|---|---|---|
+  | one page | 2 245 | 1 140 | 67 ms | 113 ms |
+  | 20 pages | 0 | 2 914 | 64 ms | 234 ms |
+
+  The function was not the bottleneck: the gateway's limit for one address was, and the first page it refused ended the
+  whole export. So more instances or more memory would not have helped. The wait for a turn (see "Resilience" above) came
+  from this. In a simulation of the same limit on one machine, eight exports of 20 pages at once went from 19 whole files and
+  2 107 failures in 25 s to 138 and none.
+- **To adjust the capacity**, run the same load again after one change of the ceiling, the memory or the concurrency
+  ([Deployment](#deployment), "The capacity"), and watch the duration, the failures and the instance count in Application
+  Insights.
 
 ## Run it locally
 
@@ -213,8 +221,8 @@ is dropped, a browser cannot read `X-Export-Truncated`, `X-Export-Rows` or `Cont
   `func start`); it listens on `http://localhost:7071/api/audit-export`.
 - **What was run through the local host**, with no audit service behind the configured address: `401` without a
   token (nothing is sent upstream), `400` for `limit=5`, `502 upstream_unreachable` with a token after the retries, the
-  preflight of the allowed origin, `404` for another path and `405` for another method. An export end to end against a
-  running audit service has not been made yet.
+  preflight of the allowed origin, `404` for another path and `405` for another method. Exports end to end are made
+  against the deployed app ("Monitoring and scaling").
 
 ```
 npm install
@@ -252,75 +260,40 @@ src/naming.ts                  file name, tenant alias from the token
 src/problems.ts, correlation.ts, config.ts
 scripts/local-host.mjs         local stand-in for the Functions host (no Core Tools needed)
 scripts/load.mjs               autocannon load for the capacity test (this machine only, unless allowed)
+scripts/package.sh             the zip that is deployed; try-package.sh loads the function from it
+.github/workflows/check.yml    tests and package, for every pull request
 contracts/openapi.yaml         the contract of the endpoint
 contracts/audit.openapi.yaml   copy of the audit service's contract
 tests/                         Vitest, with a fake audit service held against the contract
 host.json, local.settings.example.json, .funcignore
 ```
 
-## Parked: creating and deploying it on Azure
+## Deployment
 
-**Nothing below has been run.** Every block creates or changes something on Azure: it **costs money, has not been run
-and waits for the team's decision** on this function. The commands follow Microsoft Learn (the Flex Consumption how-to
-and the `az functionapp` reference); the names in angle brackets are the team's to choose. They are meant to be run in
-this order, from a shell where `az login` was done for the right subscription.
+| Part | Where |
+|---|---|
+| The function app, its storage account, its identity, the logs, the settings, CORS and the capacity | Terraform, `envs/prod/functions.tf` in [`infrastructure`](https://github.com/RSO-ekipa10/infrastructure) |
+| Which commit runs | `functions/audit-export.yaml` in [`deployments`](https://github.com/RSO-ekipa10/deployments) |
+| Bringing it there, the test afterwards and the way back | the workflow `function` of `deployments`, the only repository that logs in to Azure |
 
-```bash
-# 0. Costs money, not run, waits for the team's decision.
-#    What Flex Consumption offers: the regions, and whether Node.js 24 is among the runtimes of the chosen one.
-az login
-az functionapp list-flexconsumption-locations --query "sort_by(@, &name)[].{Region:name}" -o table
-az functionapp list-flexconsumption-runtimes --location <REGION> --runtime node -o table
+1. A pull request here has to pass `check`: lint, type check, tests with coverage, build, and the package. `scripts/package.sh`
+   packs `dist/`, `host.json`, `package.json` and the production dependencies, and `scripts/try-package.sh` loads the
+   function from it and asks it once.
+2. After the merge a pull request in `deployments` moves `revision` to the new commit of `main`.
+3. The workflow `function` builds and packs that commit with the same script and deploys it. Then it asks the function
+   from outside: a request without a token has to be refused by the function itself, and the page of the application has to
+   be allowed to call it. When that fails, the commit that ran before comes back.
 
-# 1. Costs money, not run, waits for the team's decision.
-#    A resource group and a general-purpose storage account; the deployment packages live in its blob container.
-az group create --name <RESOURCE_GROUP> --location <REGION>
-az storage account create --name <STORAGE_NAME> --location <REGION> --resource-group <RESOURCE_GROUP> --sku Standard_LRS --allow-blob-public-access false
+There is no secret in any of this. The app reads its package and writes its logs with its own identity, and the audit log
+with the token of the admin who asks.
 
-# 2. Costs money, not run, waits for the team's decision.
-#    The function app on Flex Consumption. This also creates an Application Insights instance in the resource group.
-az functionapp create --resource-group <RESOURCE_GROUP> --name <APP_NAME> --storage-account <STORAGE_NAME> --flexconsumption-location <REGION> --runtime node --runtime-version 24
+**What the app on Azure showed** (26 December 2026): a repeated query parameter arrives whole (`type=a&type=b` gave the rows of
+both), the platform passes `Access-Control-Expose-Headers` on, and after three minutes without a request the first answer
+took 1.5 s, the next ones about 50 ms.
 
-# 3. Costs money, not run, waits for the team's decision.
-#    App settings: the public address of the gateway, and the limits. None of them is a secret.
-az functionapp config appsettings set --resource-group <RESOURCE_GROUP> --name <APP_NAME> --settings AUDIT_API_BASE_URL=https://<GATEWAY_HOST> EXPORT_MAX_ROWS=50000 EXPORT_DEADLINE_MS=180000
+**While the cluster is off** the function answers, but an export ends with `502 upstream_unreachable`: there is no audit
+service to read from.
 
-# 4. Costs money, not run, waits for the team's decision.
-#    CORS: the origin of the web UI, no wildcard. Known risk (section CORS): the platform's list may drop the
-#    function's own Access-Control-Expose-Headers. Check that on the deployed app after block 6; if it happens, decide
-#    between an empty list here with CORS answered in the function (not built) and a web UI that cannot confirm
-#    whether a file is complete.
-az functionapp cors add --resource-group <RESOURCE_GROUP> --name <APP_NAME> --allowed-origins https://<WEB_UI_HOST>
-
-# 5. Costs money, not run, waits for the team's decision.
-#    Capacity (requirement 16): the instance ceiling, the instance memory (512, 2048 or 4096 MB) and the HTTP
-#    concurrency per instance. An export holds its file in memory: concurrency times the largest file must fit.
-az functionapp scale config set --resource-group <RESOURCE_GROUP> --name <APP_NAME> --maximum-instance-count 40 --instance-memory 2048
-az functionapp scale config set --resource-group <RESOURCE_GROUP> --name <APP_NAME> --trigger-type http --trigger-settings perInstanceConcurrency=8
-
-# 6. Costs money, not run, waits for the team's decision.
-#    Deploy, route A (Core Tools): it packs the project folder as it is on disk, node_modules included, minus what
-#    .funcignore names. So build, keep the production dependencies only, and publish; --list-included-files first
-#    shows the package instead of publishing it (it still looks the app up on Azure).
-npm ci && npm run build && npm prune --omit=dev
-func azure functionapp publish <APP_NAME> --list-included-files
-func azure functionapp publish <APP_NAME>
-#    Deploy, route B (a zip package, no Core Tools): build, keep the production dependencies only, zip, upload.
-npm ci && npm run build && npm prune --omit=dev
-zip -r audit-export.zip dist host.json package.json node_modules
-az functionapp deployment source config-zip --resource-group <RESOURCE_GROUP> --name <APP_NAME> --src audit-export.zip
-#    Both routes leave node_modules without the dev dependencies: npm ci brings them back for the tests.
-
-# 7. Costs money, not run, waits for the team's decision (optional; billed also while idle).
-#    One always-ready instance for the HTTP trigger group, so the first export after a quiet time has no cold start.
-az functionapp scale config always-ready set --resource-group <RESOURCE_GROUP> --name <APP_NAME> --settings http=1
-
-# 8. Not run, waits for the team's decision. Removes everything above.
-az group delete --name <RESOURCE_GROUP>
-```
-
-After block 6 the web UI gets `https://<APP_NAME>.azurewebsites.net/api/audit-export` as the address of the function,
-and the deployed app is the place to check what could not be checked here: that `request.url` keeps a repeated query
-parameter in the real host, that `"main": "dist/functions/*.js"` of `package.json` is picked up from an ES module
-project, that the platform CORS layer passes `Access-Control-Expose-Headers` through (if not, see "Known risk" under
-CORS), and that Flex Consumption accepts the Node.js 24 runtime.
+**The capacity** is in `functions.tf`: the most instances at a time, the memory of each, and how many exports one takes at
+once. A change is a pull request there. To try one under load for an hour, `az functionapp scale config set` does the same by
+hand, and the next apply of Terraform puts it back.
