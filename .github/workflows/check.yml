@@ -1,0 +1,55 @@
+# Tests the function and the package that is deployed. Nothing here logs in to Azure: the repository deployments brings a
+# commit of main there. Not the shared pipeline of the services, which builds images and charts.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The version of the shared pipeline; Dependabot does not see it.
+  ACTIONLINT_IMAGE: docker.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Workflow (actionlint with shellcheck)
+        run: docker run --rm -v "$PWD":/repo -w /repo "$ACTIONLINT_IMAGE" -color
+
+      - name: Scripts (shellcheck)
+        run: shellcheck scripts/*.sh
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24" # runtime_version of the function app (repository infrastructure)
+          cache: npm
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test -- --coverage
+      - run: npm run build
+
+      - name: The package that is deployed
+        run: |
+          bash scripts/package.sh "$RUNNER_TEMP/audit-export.zip"
+          bash scripts/try-package.sh "$RUNNER_TEMP/audit-export.zip"
