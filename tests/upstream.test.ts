@@ -1,6 +1,6 @@
 import { isBrokenCircuitError } from "cockatiel";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { UpstreamBadResponse, UpstreamClient, UpstreamRejected, UpstreamTransient, parseRetryAfter } from "../src/upstream.js";
+import { UpstreamBadResponse, UpstreamBusy, UpstreamClient, UpstreamRejected, UpstreamTransient, parseRetryAfter } from "../src/upstream.js";
 import type { PageRequest } from "../src/upstream.js";
 import { auditContract } from "./support/contracts.js";
 import { FakeAudit, hang, json, makeEntries, makeToken, networkError, pass, problem, raw } from "./support/fake-audit.js";
@@ -110,7 +110,7 @@ describe("the fake audit service", () => {
 });
 
 describe("an answer that asking again cannot change", () => {
-  it.each([400, 401, 403, 404, 429, 500, 501])("is a rejection with its status, asked once: %i", async (status) => {
+  it.each([400, 401, 403, 404, 500, 501])("is a rejection with its status, asked once: %i", async (status) => {
     const t = setup({ entries: 2 });
     t.audit.respondWith(problem(status, "scripted"));
     const error = await failure(t.client.fetchPage(page(), untilTestEnds()));
@@ -134,12 +134,11 @@ describe("an answer that asking again cannot change", () => {
       internal: "stays here",
       errors: [{ field: "from", message: "is not a date" }, { field: 1, message: "no field" }, { field: "to" }, "text", null],
     };
-    t.audit.respondWith(json(400, body, { "retry-after": "7", "www-authenticate": 'Bearer realm="chance"' }));
+    t.audit.respondWith(json(400, body, { "www-authenticate": 'Bearer realm="chance"' }));
 
     const error = (await failure(t.client.fetchPage(page(), untilTestEnds()))) as UpstreamRejected;
 
     expect(error.problem).toEqual({ code: "validation_failed", detail: "d".repeat(500), errors: [{ field: "from", message: "is not a date" }] });
-    expect(error.retryAfterMs).toBe(7000);
     expect(error.wwwAuthenticate).toBe('Bearer realm="chance"');
   });
 
@@ -227,6 +226,74 @@ describe("a 503 about the caller's organization alone", () => {
     const error = await failure(t.client.fetchPage(page(), untilTestEnds()));
     expect(error).toMatchObject({ name: "UpstreamTransient", organizationScoped: false });
     expect(t.audit.calls).toHaveLength(2);
+  });
+});
+
+describe("a gateway that takes no more requests for the moment", () => {
+  const busy = problem(429, "too_many_requests", "slow down", { "retry-after": "0" });
+
+  it("is asked again until the page has its turn, however few retries an outage gets", async () => {
+    const t = setup({ entries: 2, config: { retries: 0 } });
+    t.audit.respondWith(busy, busy, busy, busy, busy, pass);
+    expect((await t.client.fetchPage(page(), untilTestEnds())).items).toHaveLength(2);
+    expect(t.audit.calls).toHaveLength(6);
+  });
+
+  it("is no outage: the breaker stays closed, also for the pages after it", async () => {
+    const t = setup({ entries: 2, config: { breakerThreshold: 1, breakerResetMs: 600_000 } });
+    t.audit.respondWith(busy, busy, pass, pass);
+    await t.client.fetchPage(page(), untilTestEnds());
+    expect((await t.client.fetchPage(page(), untilTestEnds())).items).toHaveLength(2);
+  });
+
+  it("gets longer and longer pauses of two seconds at most, on top of what it asks for", async () => {
+    vi.useFakeTimers();
+    const t = setup({ entries: 1, config: { retryBaseMs: 1000, retryMaxMs: 10_000 } });
+    const asksFor = problem(429, "too_many_requests", "slow down", { "retry-after": "3" });
+    const { at, script } = timed(Date.now(), [busy, busy, busy, asksFor, pass]);
+    t.audit.respondWith(...script);
+
+    const outcome = t.client.fetchPage(page(), AbortSignal.timeout(60_000));
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    await outcome;
+    // Half of 1, 2, 2 and 2 s without any luck in the draw, and the 3 s of the last answer.
+    expect(at).toEqual([0, 500, 1500, 2500, 6500]);
+  });
+
+  it("spreads the exports it refused together", async () => {
+    vi.useFakeTimers();
+    const t = setup({ entries: 1, config: { retryBaseMs: 1000, retryMaxMs: 10_000 } });
+    const client = new UpstreamClient({ ...upstreamOptions(t.config, t.audit.fetch), random: () => 1 });
+    const { at, script } = timed(Date.now(), [busy, pass]);
+    t.audit.respondWith(...script);
+
+    const outcome = client.fetchPage(page(), untilTestEnds());
+    await vi.advanceTimersByTimeAsync(5000);
+
+    await outcome;
+    expect(at).toEqual([0, 1000]);
+  });
+
+  it.each([
+    ["the export has no time left for a wait", { deadlineAt: 1000 }, busy, { retryAfterMs: 0 }],
+    ["it asks for more than the longest wait", {}, problem(429, "too_many_requests", "slow down", { "retry-after": "120" }), { retryAfterMs: 120_000 }],
+  ])("ends the page when %s", async (_name, { deadlineAt }: { deadlineAt?: number }, answer, expected) => {
+    const t = setup({ config: { retryMaxMs: 5000 } });
+    t.audit.respondWith(answer);
+    const error = await failure(t.client.fetchPage(page(deadlineAt === undefined ? {} : { deadlineAt: Date.now() + deadlineAt }), untilTestEnds()));
+    expect(error).toBeInstanceOf(UpstreamBusy);
+    expect(error).toMatchObject({ name: "UpstreamBusy", ...expected });
+    expect(t.audit.calls).toHaveLength(1);
+  });
+
+  it("makes an export slower, not shorter", async () => {
+    const t = setup({ entries: 250 });
+    t.audit.respondWith(busy, pass, busy, busy, busy, pass, busy, pass);
+    const answer = await t.run("format=jsonl");
+    expect(answer.status).toBe(200);
+    expect(answer.headers).toMatchObject({ "x-export-rows": "250", "x-export-truncated": "false" });
+    expect(t.audit.calls).toHaveLength(8);
   });
 });
 

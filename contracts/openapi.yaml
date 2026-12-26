@@ -298,9 +298,10 @@ paths:
         '503':
           description: |
             Ask again later. The code says why: `upstream_unavailable` (the audit service answered `503`, for example
-            while the tenant has no log yet), `upstream_busy` (it answered `429`), `upstream_circuit_open` (it failed
-            repeatedly, and the function leaves it alone for a while) or `overloaded` (the function already runs as many
-            exports as it takes; the audit service was not asked).
+            while the tenant has no log yet), `upstream_busy` (it went on answering `429` until the export had no time left to
+            wait, or asked for a wait that is too long), `upstream_circuit_open` (it failed repeatedly, and the function
+            leaves it alone for a while) or `overloaded` (the function already runs as many exports as it takes; the audit
+            service was not asked).
           headers:
             Retry-After:
               $ref: '#/components/headers/RetryAfter'

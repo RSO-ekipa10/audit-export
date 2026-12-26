@@ -12,7 +12,7 @@ import type { Filter } from "./query.js";
 // Around every page, as in the services: a timeout, a retry with exponential backoff that respects Retry-After, and a
 // circuit breaker. GET is safe to repeat, but a repeat only helps after an outage (network, page timeout, 502, 503,
 // 504); a wrong token, a missing role or a bad filter gets the same answer every time and is asked once, and so is a
-// 503 about the caller's organization alone.
+// 503 about the caller's organization alone. A 429 is neither: nothing is broken, the page has to wait for its turn.
 
 /** An entry as audit sends it (AuditEntry in contracts/audit.openapi.yaml), required fields checked, unknown ones kept. */
 export type AuditEntry = Record<string, unknown>;
@@ -58,10 +58,19 @@ export class UpstreamRejected extends UpstreamError {
   constructor(
     readonly status: number,
     readonly problem: UpstreamProblem,
-    readonly retryAfterMs?: number,
     readonly wwwAuthenticate?: string,
   ) {
     super(`The audit service answered ${status}`);
+  }
+}
+
+/**
+ * The gateway takes only so many requests a second from one address, and all exports of an instance share one: 429. Other
+ * pages went through, so it is no outage and never counts for the breaker.
+ */
+export class UpstreamBusy extends UpstreamError {
+  constructor(readonly retryAfterMs?: number) {
+    super("The audit service takes no more requests at the moment (429)");
   }
 }
 
@@ -128,6 +137,9 @@ export const upstreamOptionsOf = (config: Config): UpstreamOptions => ({
 
 /** Share of a backoff wait that is added at random, so retries of many exports do not arrive together. */
 const JITTER = 0.25;
+
+/** The longest wait for a turn that nobody asked for. The limit is one of requests a second, so more would only idle. */
+const TURN_MAX_MS = 2_000;
 
 // Every form of an HTTP date starts with the name of the day. Date.parse alone would also read "1.5" or "-3" as a date.
 const HTTP_DATE = /^[A-Za-z]{3,9},? /;
@@ -237,20 +249,36 @@ export class UpstreamClient implements PageSource {
 
   /** `signal` ends the whole export (its deadline, or the caller gone); each try gets its own timeout on top. */
   async fetchPage(request: PageRequest, signal: AbortSignal): Promise<AuditPage> {
+    // As often as the deadline allows: giving up after a few tries ended every one of eight exports at once.
+    const turns = retry(handleWhen((error) => error instanceof UpstreamBusy && this.mayWait(error, request, signal)), {
+      backoff: new DelegateBackoff<IRetryBackoffContext<unknown>>((context) => this.waitForTurn(context)),
+    });
     const retries = retry(handleWhen((error) => this.worthRetrying(error, request, signal)), {
       maxAttempts: this.options.retries,
       backoff: new DelegateBackoff<IRetryBackoffContext<unknown>>((context) => this.waitBefore(context)),
     });
     // The breaker sits inside the retry, so it counts every try: one export is enough to notice an outage.
-    return wrap(retries, this.breaker, this.pageTimeout).execute((page) => this.attempt(request, page.signal, signal), signal);
+    return wrap(turns, retries, this.breaker, this.pageTimeout).execute((page) => this.attempt(request, page.signal, signal), signal);
   }
 
   private worthRetrying(error: unknown, request: PageRequest, exportSignal: AbortSignal): boolean {
-    if (exportSignal.aborted || !isOutage(error)) return false;
+    return isOutage(error) && this.mayWait(error, request, exportSignal);
+  }
+
+  private mayWait({ retryAfterMs = 0 }: UpstreamTransient | UpstreamBusy, request: PageRequest, exportSignal: AbortSignal): boolean {
+    if (exportSignal.aborted) return false;
     // A longer Retry-After than the longest wait is not waited for; the failure goes back with it.
-    if ((error.retryAfterMs ?? 0) > this.options.retryMaxMs) return false;
+    if (retryAfterMs > this.options.retryMaxMs) return false;
     // The backoff timer cannot be cancelled, so a wait that might outlast the export is never started.
     return request.deadlineAt === undefined || Date.now() + this.options.retryMaxMs * (1 + JITTER) < request.deadlineAt;
+  }
+
+  /** From half of the backoff to all of it: the exports that were refused together must not come back together. */
+  private waitForTurn(context: IRetryBackoffContext<unknown>): number {
+    const backoff = Math.min(TURN_MAX_MS, this.options.retryMaxMs, this.options.retryBaseMs * 2 ** (context.attempt - 1));
+    const failure = "error" in context.result ? context.result.error : undefined;
+    const asked = failure instanceof UpstreamBusy ? (failure.retryAfterMs ?? 0) : 0;
+    return asked + backoff * (0.5 + 0.5 * this.random());
   }
 
   /** Exponential backoff with jitter, and never shorter than the Retry-After of the failed try. */
@@ -289,7 +317,8 @@ export class UpstreamClient implements PageSource {
     if (status === 200) return readPage(text);
     const retryAfterMs = parseRetryAfter(headers.get("retry-after"), Date.now());
     if (status === 502 || status === 503 || status === 504) throw new UpstreamTransient("status", status, retryAfterMs, readProblem(text).code);
+    if (status === 429) throw new UpstreamBusy(retryAfterMs);
     if (status >= 300 && status < 400) throw new UpstreamBadResponse(`The audit service answered a redirect (${status})`);
-    throw new UpstreamRejected(status, readProblem(text), retryAfterMs, headers.get("www-authenticate") ?? undefined);
+    throw new UpstreamRejected(status, readProblem(text), headers.get("www-authenticate") ?? undefined);
   }
 }

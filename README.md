@@ -114,6 +114,11 @@ The same pattern as in the services, built with cockatiel:
 - **A `503` about the caller's tenant alone** is asked once as well: `tenant_not_ready`, while the tenant's log does
   not exist yet (its creation event has not reached the audit service). The export answers it at once with
   `503 upstream_unavailable` and the audit service's `Retry-After`, instead of holding the instance through the wait.
+- **A `429` is a wait, not a failure.** The gateway takes 50 requests a second from one address in each of its two replicas, and
+  the exports of an instance share an address. A refused page waits a quarter of a second at first and two at most, or by
+  chance down to half of that, so that the exports do not come back together, and it goes on as long as the deadline
+  leaves room. It counts neither as a retry nor for the circuit breaker. Many exports at once therefore take longer, but
+  they end with a whole file.
 - **`Retry-After` is respected**: the next try waits at least that long. A wait longer than `UPSTREAM_RETRY_MAX_MS` is
   not waited for; the failure is reported, together with the `Retry-After`.
 - A **circuit breaker** shared by all exports of an instance: `UPSTREAM_BREAKER_THRESHOLD` outages in a row open it for
