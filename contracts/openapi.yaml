@@ -136,7 +136,9 @@ paths:
                   RFC 4180 in UTF-8, with a byte order mark unless the function is set not to write one. A header row,
                   then one record per entry with the columns `seq, eventId, eventType, source, subject, actor,
                   occurredAt, recordedAt, correlationId, causationId, prevHash, hash, payload`; `payload` is JSON
-                  text. A cell that a spreadsheet would run as a formula starts with an apostrophe.
+                  text, its semicolons written as `\u003b`. A cell that a spreadsheet would run as a formula starts
+                  with an apostrophe, and so does such a part of a cell behind a semicolon or a line break, where some
+                  spreadsheets begin a new cell.
               example: |
                 seq,eventId,eventType,source,subject,actor,occurredAt,recordedAt,correlationId,causationId,prevHash,hash,payload
                 4,01a313b4-0678-7b86-acce-894a329ea463,si.chance.payments.DepositSucceeded.v1,/chance/payments,01a313b1-8ca0-7f82-b9de-4cbbb6f56086,8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968,2027-01-14T10:17:42.264Z,2027-01-14T10:17:43.018Z,6a39ab67-45c5-4fe4-a502-e7faa5d2b1a0,evt_I7qBWRPG5UqQGNsuN6QFYX48,e5de43ff49f57d05ea60697971b4c48309cb72b932416acf71d73154207bd9d3,270abaf01e693f59dc14209b6bd18e5c475920cdab355ac48c4a2833040a8346,"{""depositId"":""01a313b1-8ca0-7f82-b9de-4cbbb6f56086"",""tenantId"":""0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11"",""userId"":""8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968"",""amount"":2500,""succeededAt"":""2027-01-14T10:17:42.264Z""}"

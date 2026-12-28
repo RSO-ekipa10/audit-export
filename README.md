@@ -90,7 +90,9 @@ expects. Therefore:
   subject, actor, occurredAt, recordedAt, correlationId, causationId, prevHash, hash, payload`; CRLF line ends; UTF-8,
   by default with a byte order mark (`EXPORT_CSV_BOM`), so that spreadsheets read non-ASCII text correctly. `payload`
   is JSON text in one column. A cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets an apostrophe
-  in front (formula injection).
+  in front (formula injection). Excel with Slovenian settings splits a file at semicolons and then heeds no quotes in the
+  middle of a line, so what follows a semicolon or a line break inside a cell is treated the same way, and `payload` has
+  its semicolons as `\u003b`, which is the same JSON.
 - **JSON Lines**: one entry per line with every field the audit service sent.
 - The order is the audit service's: newest first (`seq` descending). With the hash columns a reader can check the chain
   of the exported rows (see `contracts/README.md` of the audit service).

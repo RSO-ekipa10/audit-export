@@ -26,6 +26,9 @@ export const UTF8_BOM = "﻿";
 // A spreadsheet runs a cell that starts with one of these as a formula (CSV injection). With an apostrophe in front
 // it shows the cell as text.
 const FORMULA_START = /^[=+\-@\t\r]/;
+// Some split at semicolons (Excel with Slovenian settings). For them a quote in the middle of a line means nothing, so a
+// semicolon or a line break inside a field begins a cell there, whose own quotes and spaces may come before the formula.
+const FORMULA_WHEN_SPLIT = /([;\r\n])(?=[ \t"]*[=+\-@])/g;
 const MUST_QUOTE = /[",\r\n]/;
 
 function cellText(value: unknown): string {
@@ -42,15 +45,18 @@ function cellText(value: unknown): string {
 }
 
 export function csvCell(value: unknown): string {
-  const text = cellText(value);
+  const text = cellText(value).replace(FORMULA_WHEN_SPLIT, "$1'");
   const safe = FORMULA_START.test(text) ? `'${text}` : text;
   return MUST_QUOTE.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }
+
+/** The payload as JSON without a semicolon, which can only be inside a text there: escaped, it is the same JSON. */
+const payloadText = (payload: unknown): string | undefined => (JSON.stringify(payload) as string | undefined)?.replaceAll(";", "\\u003b");
 
 const record = (cells: readonly unknown[]): string => `${cells.map(csvCell).join(",")}\r\n`;
 
 /** The whole file: the header, then one record per entry in the order given. */
 export function writeCsv(entries: readonly AuditEntry[], options: { bom: boolean }): string {
-  const records = entries.map((entry) => record(CSV_COLUMNS.map((column) => (column === "payload" ? JSON.stringify(entry[column]) : entry[column]))));
+  const records = entries.map((entry) => record(CSV_COLUMNS.map((column) => (column === "payload" ? payloadText(entry[column]) : entry[column]))));
   return `${options.bom ? UTF8_BOM : ""}${record(CSV_COLUMNS)}${records.join("")}`;
 }
