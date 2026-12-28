@@ -39,6 +39,27 @@ function readCsv(text: string): string[][] {
   return records;
 }
 
+/**
+ * The cells a spreadsheet makes of the file when it splits at semicolons, as Excel does with Slovenian settings. Only a
+ * quote at the start of a cell counts as one, and what follows the closing quote still belongs to the cell.
+ */
+function cellsAtSemicolons(text: string): string[] {
+  const cells: string[] = [];
+  for (let at = 0; at < text.length; at += 1) {
+    let cell = "";
+    if (text[at] === '"') {
+      for (at += 1; at < text.length && (text[at] !== '"' || text[at + 1] === '"'); at += 1) {
+        if (text[at] === '"') at += 1;
+        cell += text[at];
+      }
+      at += 1;
+    }
+    for (; at < text.length && !/[;\r\n]/.test(text[at] ?? ""); at += 1) cell += text[at];
+    cells.push(cell);
+  }
+  return cells;
+}
+
 const column = (name: (typeof CSV_COLUMNS)[number]): number => CSV_COLUMNS.indexOf(name);
 const oneEntry = (overrides: Entry = {}): Entry => ({ ...makeEntries(1)[0], ...overrides });
 /** The only data record of a file written for one entry. */
@@ -122,6 +143,34 @@ describe("a CSV file", () => {
   it("leaves the cell empty for a null actor, correlation id or causation id", () => {
     const record = recordOf(oneEntry({ actor: null, correlationId: null, causationId: null }));
     expect([record[column("actor")], record[column("correlationId")], record[column("causationId")]]).toEqual(["", "", ""]);
+  });
+
+  it("makes no formula either where a semicolon separates the cells and the quotes count for nothing", () => {
+    const question = "Will it snow;=1+41;in Ljubljana?";
+    const entry = oneEntry({
+      payload: { question, ";=1+2": ["a;@SUM(1)", '\\;"=1+3'] },
+      actor: "ana;=1+4",
+      subject: 'x";"=1+5',
+      source: "s; =1+6",
+      eventType: "t;;+7",
+      eventId: "e\r\n=1+8",
+      correlationId: "c\n-9",
+      causationId: ";\t=1+10",
+    });
+    const file = writeCsv([entry], { bom: false });
+
+    expect(cellsAtSemicolons(file).filter((cell) => /^[\s"]*[=+\-@]/.test(cell))).toEqual([]);
+    const record = recordOf(entry);
+    expect(record).toHaveLength(CSV_COLUMNS.length);
+    expect(record[column("payload")]).toContain("Will it snow\\u003b=1+41\\u003bin Ljubljana?");
+    expect(JSON.parse(record[column("payload")] ?? "")).toEqual(entry["payload"]);
+    expect(record[column("actor")]).toBe("ana;'=1+4");
+    expect(record[column("eventId")]).toBe("e\r\n'=1+8");
+  });
+
+  it("leaves a semicolon alone that no formula follows", () => {
+    expect(csvCell("a;b; c")).toBe("a;b; c");
+    expect(recordOf(oneEntry({ actor: "a;b" }))[column("actor")]).toBe("a;b");
   });
 
   it.each([{ nested: [1, 2, { text: 'x,y\n"z"' }] }, [1, 2], "text", 7, true, null])("brings a payload of any JSON shape through: %j", (payload) => {
